@@ -41,6 +41,14 @@ void CSettingsViewport::OnVScroll(UINT code, UINT position, CScrollBar* bar) {
     if (owner_) owner_->OnVScroll(code, position, bar);
 }
 
+BOOL CSettingsViewport::OnCommand(WPARAM wparam, LPARAM lparam) {
+    if (owner_) {
+        owner_->SendMessage(WM_COMMAND, wparam, lparam);
+        return TRUE;
+    }
+    return CWnd::OnCommand(wparam, lparam);
+}
+
 BEGIN_MESSAGE_MAP(CAppSettingsDlg, CAppearanceDialog)
     ON_BN_CLICKED(IDC_APPS_ABOUT, &CAppSettingsDlg::OnAbout)
     ON_BN_CLICKED(IDC_CONNECT_PASSWORD, &CAppSettingsDlg::OnConnectPassword)
@@ -481,6 +489,11 @@ void CAppSettingsDlg::OnGetMinMaxInfo(MINMAXINFO* info) {
 }
 
 BOOL CAppSettingsDlg::PreTranslateMessage(MSG* message) {
+    if (message->message == WM_KEYDOWN && message->wParam == VK_TAB && NavigateTab(
+            (GetKeyState(VK_SHIFT) & 0x8000) != 0)) {
+        PostMessage(kRevealFocusMessage);
+        return TRUE;
+    }
     const BOOL handled = CAppearanceDialog::PreTranslateMessage(message);
     if (message->message == WM_KEYDOWN && message->wParam == VK_TAB) PostMessage(kRevealFocusMessage);
     else if (message->message == WM_MOUSEWHEEL && viewport_ && message->hwnd &&
@@ -493,6 +506,45 @@ BOOL CAppSettingsDlg::PreTranslateMessage(MSG* message) {
         return TRUE;
     }
     return handled;
+}
+
+bool CAppSettingsDlg::NavigateTab(bool reverse) {
+    // Reparenting controls changes the native dialog manager's tab traversal
+    // tree. Keep the dialog-template order explicitly and filter state at the
+    // time of navigation so hidden/disabled wizard controls are skipped.
+    static constexpr int order[] = {
+        IDC_APPS_BROWSER, IDC_APPS_LOCATE_BROWSER, IDC_APPS_TERMINAL, IDC_APPS_LOCATE_TERMINAL,
+        IDC_APPS_MANAGED_SSH, IDC_APPEARANCE, IDC_CONNECT_INSTALL, IDC_CONNECT_CHECK,
+        IDC_CONNECT_NOT_NOW, IDC_SETUP_PBX, IDC_SETUP_SUPPORT, IDC_CONNECT_PASSWORD,
+        IDC_PASSWORD_LOCK_NOW, IDC_APPS_ABOUT, IDOK, IDCANCEL, IDC_APPS_SKIP
+    };
+    const HWND focus = ::GetFocus();
+    const std::size_t count = std::size(order);
+    std::size_t current = count;
+    for (std::size_t index = 0; index < count; ++index) {
+        CWnd* control = GetDlgItem(order[index]);
+        const HWND candidate = control ? control->GetSafeHwnd() : nullptr;
+        if (candidate && (focus == candidate || (focus && ::IsChild(candidate, focus)))) {
+            current = index;
+            break;
+        }
+    }
+    for (std::size_t step = 1; step <= count; ++step) {
+        const std::size_t index = current == count
+            ? (reverse ? count - step : step - 1)
+            : (reverse ? (current + count - (step % count)) % count : (current + step) % count);
+        CWnd* control = GetDlgItem(order[index]);
+        const HWND candidate = control ? control->GetSafeHwnd() : nullptr;
+        if (!candidate || !::IsWindow(candidate) || !::IsWindowVisible(candidate) ||
+            !::IsWindowEnabled(candidate) || (::GetWindowLongPtrW(candidate, GWL_STYLE) & WS_TABSTOP) == 0)
+            continue;
+        ::SetFocus(candidate);
+        if (::GetFocus() == candidate || ::IsChild(candidate, ::GetFocus())) {
+            RevealFocusedControl();
+            return true;
+        }
+    }
+    return false;
 }
 
 LRESULT CAppSettingsDlg::OnRevealFocusedControl(WPARAM, LPARAM) {

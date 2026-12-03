@@ -298,20 +298,53 @@ void RunSettingsDialogTests(CWnd* parent) {
     CWnd* terminal = dialog.GetDlgItem(IDC_APPS_TERMINAL);
     checkSettings(terminal->IsWindowVisible() && !terminal->IsWindowEnabled(),
                   "terminal selection is visible but disabled when no terminal is detected");
-    std::vector<int> tabSequence;
-    CWnd* current = browser;
-    for (std::size_t count = 0; current && count < 32; ++count) {
-        if (current == browser && !tabSequence.empty()) break;
-        tabSequence.push_back(current->GetDlgCtrlID());
-        current = dialog.GetNextDlgTabItem(current);
-    }
+    browser->SetFocus();
     const std::vector<int> expectedTabSequence = {
-        IDC_APPS_BROWSER, IDC_APPS_LOCATE_BROWSER, IDC_APPS_LOCATE_TERMINAL,
+        IDC_APPS_BROWSER, IDC_APPS_LOCATE_BROWSER, IDC_APPS_LOCATE_TERMINAL, IDC_APPS_MANAGED_SSH,
         IDC_APPEARANCE, IDC_CONNECT_INSTALL, IDC_CONNECT_CHECK, IDC_CONNECT_NOT_NOW,
-        IDC_APPS_ABOUT, IDOK, IDCANCEL
+        IDC_APPS_ABOUT, IDOK, IDCANCEL, IDC_APPS_BROWSER
     };
-    checkSettings(tabSequence == expectedTabSequence,
-                  "Settings keyboard order skips the disabled terminal selection and includes intervening controls");
+    for (std::size_t index = 1; index < expectedTabSequence.size(); ++index) {
+        checkSettings(dialog.NavigateTab(false), "Tab advances to the next enabled Settings control");
+        checkSettings(::GetFocus() == dialog.GetDlgItem(expectedTabSequence[index])->GetSafeHwnd(),
+                      "Tab follows the resource order while skipping disabled and hidden controls");
+    }
+    checkSettings(dialog.NavigateTab(true) && ::GetFocus() == dialog.GetDlgItem(IDCANCEL)->GetSafeHwnd(),
+                  "Shift+Tab traverses Settings controls in reverse resource order");
+    checkSettings(dialog.NavigateTab(true) && ::GetFocus() == dialog.GetDlgItem(IDOK)->GetSafeHwnd(),
+                  "Shift+Tab continues to the preceding enabled Settings control");
+
+    CAppSettingsDlg welcome(CAppSettingsDlg::Mode::Welcome, std::nullopt, parent);
+    checkSettings(welcome.Create(IDD_APP_SETTINGS, parent) != FALSE,
+                  "create production first-run wizard");
+    welcome.ShowWindow(SW_SHOWNOACTIVATE);
+    checkSettings(::GetParent(welcome.GetDlgItem(IDC_APPS_HEADING)->GetSafeHwnd()) ==
+                      welcome.GetDlgItem(IDC_SETTINGS_VIEWPORT)->GetSafeHwnd(),
+                  "first-run page controls remain nested in the scrollable viewport");
+    CWnd* welcomeAction = welcome.GetDlgItem(IDOK);
+    CString firstAction;
+    welcomeAction->GetWindowText(firstAction);
+    checkSettings(firstAction == L"Save & Next",
+                  "first-run wizard begins with the Save & Next action");
+    welcome.SendMessage(WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED),
+                        reinterpret_cast<LPARAM>(welcomeAction->GetSafeHwnd()));
+    CString secondHeading, secondAction;
+    welcome.GetDlgItem(IDC_APPS_HEADING)->GetWindowText(secondHeading);
+    welcomeAction->GetWindowText(secondAction);
+    checkSettings(secondHeading == L"Step 2: Secure connectivity" && secondAction == L"Continue",
+                  "Save & Next stores preferences and advances the wizard to secure connectivity");
+    checkSettings(welcome.GetDlgItem(IDC_CONNECT_GROUP)->IsWindowVisible() &&
+                  !welcome.GetDlgItem(IDC_APPS_GROUP)->IsWindowVisible(),
+                  "Step 2 switches visible page controls without closing the wizard");
+    welcome.SendMessage(WM_COMMAND, MAKEWPARAM(IDC_CONNECT_NOT_NOW, BN_CLICKED),
+                        reinterpret_cast<LPARAM>(welcome.GetDlgItem(IDC_CONNECT_NOT_NOW)->GetSafeHwnd()));
+    CString thirdStep;
+    welcome.GetDlgItem(IDC_APPS_HEADING)->GetWindowText(thirdStep);
+    checkSettings(thirdStep == L"Step 3: Get started" &&
+                  welcome.GetDlgItem(IDC_SETUP_PBX)->IsWindowVisible() &&
+                  welcome.GetDlgItem(IDC_SETUP_SUPPORT)->IsWindowVisible(),
+                  "Not Now advances to the final wizard page without triggering setup actions");
+    welcome.DestroyWindow();
 
     const CRect originalWindow = window;
     dialog.SetWindowPos(nullptr, window.left, window.top, window.Width() - 80, window.Height() - 150,
@@ -323,6 +356,23 @@ void RunSettingsDialogTests(CWnd* parent) {
     checkSettings(viewport->GetScrollInfo(SB_VERT, &scroll) != FALSE && scroll.nMax > 0 &&
                   scroll.nMax - static_cast<int>(scroll.nPage) > 0,
                   "small Settings window exposes a vertical scroll range");
+    viewport->SendMessage(WM_VSCROLL, SB_TOP);
+    browser->SetFocus();
+    for (int id : {IDC_APPS_LOCATE_BROWSER, IDC_APPS_LOCATE_TERMINAL, IDC_APPS_MANAGED_SSH, IDC_APPEARANCE,
+                   IDC_CONNECT_INSTALL, IDC_CONNECT_CHECK}) {
+        checkSettings(dialog.NavigateTab(false) &&
+                      ::GetFocus() == dialog.GetDlgItem(id)->GetSafeHwnd(),
+                      "keyboard traversal reaches later scrollable Settings controls");
+    }
+    checkSettings(dialog.NavigateTab(true) && ::GetFocus() == dialog.GetDlgItem(IDC_CONNECT_INSTALL)->GetSafeHwnd(),
+                  "Shift+Tab traverses scrollable Settings controls in reverse order");
+    CRect revealedControl = settingsControlRect(dialog, IDC_CONNECT_CHECK);
+    CRect revealedViewport;
+    viewport->GetWindowRect(&revealedViewport);
+    dialog.ScreenToClient(&revealedViewport);
+    checkSettings(revealedControl.top >= revealedViewport.top &&
+                  revealedControl.bottom <= revealedViewport.bottom,
+                  "keyboard navigation reveals the newly focused control in the viewport");
     const CRect saveBefore = settingsControlRect(dialog, IDOK);
     const CRect cancelBefore = settingsControlRect(dialog, IDCANCEL);
     checkSettings(saveBefore.bottom <= client.bottom && cancelBefore.bottom <= client.bottom &&

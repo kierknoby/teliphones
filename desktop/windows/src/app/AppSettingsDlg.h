@@ -19,6 +19,7 @@ public:
     void OnVScroll(UINT code, UINT position, CScrollBar* bar);
 
 protected:
+    BOOL OnCommand(WPARAM wparam, LPARAM lparam) override;
     DECLARE_MESSAGE_MAP()
 
 private:
@@ -49,7 +50,12 @@ public:
         CWnd* direct = CDialogEx::GetDlgItem(id);
         return direct ? direct : viewport_ ? viewport_->GetDlgItem(id) : nullptr;
     }
+    BOOL SetDlgItemText(int id, LPCTSTR text) {
+        CWnd* control = GetDlgItem(id);
+        return control ? control->SetWindowText(text) : FALSE;
+    }
     void OnVScroll(UINT code, UINT position, CScrollBar* bar);
+    bool NavigateTab(bool reverse);
 
 protected:
     void DoDataExchange(CDataExchange* exchange) override;

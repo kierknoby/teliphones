@@ -24,6 +24,13 @@ IDOK = 1
 IDC_OPEN_SSH = 1010
 IDC_APPS_HEADING = 1300
 IDC_SETTINGS_VIEWPORT = 1325
+IDC_APPS_INTRO = 1301
+IDC_APPS_BROWSER = 1302
+IDC_APPS_GROUP = 1308
+IDC_CONNECT_GROUP = 1312
+IDC_CONNECT_STATUS = 1313
+IDC_SETUP_PBX = 1317
+IDC_SETUP_SUPPORT = 1318
 IDC_MESSAGE_TEXT = 1415
 WM_NULL = 0x0000
 WM_CLOSE = 0x0010
@@ -39,6 +46,11 @@ WELCOME_TITLE = "Welcome to TELIPHONES"
 WIZARD_STEPS = (("Step 1: Applications", "Save & Next"),
                 ("Step 2: Secure connectivity", "Continue"),
                 ("Step 3: Get started", "Finish"))
+WIZARD_STEP_CONTROLS = {
+    WIZARD_STEPS[0][0]: (IDC_APPS_GROUP, (IDC_APPS_BROWSER,)),
+    WIZARD_STEPS[1][0]: (IDC_CONNECT_GROUP, (IDC_CONNECT_STATUS,)),
+    WIZARD_STEPS[2][0]: (IDC_CONNECT_GROUP, (IDC_SETUP_PBX, IDC_SETUP_SUPPORT)),
+}
 SMTO_BLOCK = 0x0001
 SMTO_ABORTIFHUNG = 0x0002
 NTSTATUS_NAMES = {
@@ -476,7 +488,20 @@ def complete_first_run(launch, timeout, preferences_file):
             if not windows.user32.IsWindow(wizard):
                 launch.fail(f"the wizard closed before {stage}.")
             viewport = windows.control(wizard, IDC_SETTINGS_VIEWPORT)
-            return (windows.control_text(viewport, IDC_APPS_HEADING), windows.control_text(wizard, IDOK)) == (heading, action)
+            state = (windows.control_text(viewport, IDC_APPS_HEADING),
+                     windows.control_text(wizard, IDOK),
+                     windows.user32.IsWindowVisible(windows.control(viewport, IDC_APPS_INTRO)))
+            section, controls = WIZARD_STEP_CONTROLS[heading]
+            controls_visible = windows.user32.IsWindowVisible(windows.control(viewport, section)) and all(
+                windows.user32.IsWindowVisible(windows.control(viewport, control)) for control in controls)
+            if state[:2] == (heading, action) and state[2] and controls_visible:
+                return True
+            if heading == WIZARD_STEPS[1][0]:
+                status = windows.control_text(viewport, IDC_CONNECT_STATUS)
+                if state[0] == WIZARD_STEPS[0][0] and state[1] == WIZARD_STEPS[0][1]:
+                    launch.fail("Save & Next returned to Step 1 instead of advancing. "
+                                f"Connectivity status: {bounded(status)}")
+            return False
 
         launch.wait(stage, timeout, reached)
         if heading == WIZARD_STEPS[1][0]:
@@ -484,6 +509,26 @@ def complete_first_run(launch, timeout, preferences_file):
             print(f"{launch.label}: step 1 validated and saved the detected applications: {saved}.", flush=True)
         print(f"{launch.label}: {heading}: pressing {action!r}.", flush=True)
         windows.click(wizard, IDOK)
+        if heading == WIZARD_STEPS[0][0]:
+            next_heading, next_action = WIZARD_STEPS[1]
+
+            def advanced():
+                launch.reject_unexpected("wizard transition to secure connectivity",
+                                          {wizard, launch.dialog(is_main_window_title)})
+                if not windows.user32.IsWindow(wizard):
+                    launch.fail("the first-run wizard closed after Save & Next.")
+                viewport = windows.control(wizard, IDC_SETTINGS_VIEWPORT)
+                actual = windows.control_text(viewport, IDC_APPS_HEADING)
+                if actual == heading:
+                    # The notification has not been dispatched yet; keep pumping the real UI
+                    # until its caption and visibility settle instead of posting another click.
+                    return False
+                if actual != next_heading or windows.control_text(wizard, IDOK) != next_action:
+                    launch.fail(f"Unexpected first-run wizard state after Save & Next: "
+                                f"heading={actual!r}, action={windows.control_text(wizard, IDOK)!r}")
+                return True
+
+            launch.wait("Step 2: Secure connectivity after Save & Next", timeout, advanced)
 
     def closed():
         launch.reject_unexpected("wizard completion", {wizard, launch.dialog(is_main_window_title)})
