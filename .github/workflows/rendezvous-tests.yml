@@ -38,11 +38,16 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             python3 python3-venv python3-pip ca-certificates systemd iproute2 passwd libc-bin certbot
+          venv_package="python$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')-venv"
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$venv_package"
           python3 --version
           test "$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" = "${{ matrix.python }}"
           command -v systemctl ss groupadd useradd getent certbot
       - name: Create isolated test environment
-        run: python3 -m venv /tmp/rendezvous-venv
+        run: |
+          python3 -m venv /tmp/rendezvous-venv
+          /tmp/rendezvous-venv/bin/python -m pip freeze --all
+          test -z "$(/tmp/rendezvous-venv/bin/python -m pip freeze --all | grep -E '^(aiohttp|cryptography|packaging|typing[-_]extensions)==')"
       - name: Install hash-locked dependencies
         run: /tmp/rendezvous-venv/bin/python -m pip install --require-hashes -r transport/requirements.lock
       - name: Run transport tests
