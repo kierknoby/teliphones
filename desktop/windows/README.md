@@ -16,8 +16,9 @@ This guide covers installing and using the Windows application. The
 Windows **0.10.0** (file version **0.10.0.0**) is independent of FreePBX
 module/root broker **0.9.0.1**, protocol **12**. The matching 0.9.0.1 module
 archive is a local maintenance package, not a release or
-production approval. The checksum-verified historical 0.6.7 archive is at the
-repository root and does not contain these newer changes.
+production approval. Historical module archives are obtained from trusted
+external archives; `/TELIPHONES-*.tgz` and sidecars are excluded from this
+repository by `.gitignore`.
 Native Windows compilation and dialog interaction remain release blockers. The
 new v3 pairing response can populate the editable HTTPS hostname only when the
 PBX administrator has explicitly configured it; the broker does not inspect
@@ -27,9 +28,10 @@ certificate validation. Permanent authority has no expiry deadline, but it
 does not bypass the short renewable active-session lease.
 Windows 0.10.0 bounds tunnel establishment, authentication and controller admission;
 allows Disconnect and Close during Connect; and persists exact tunnel ownership
-for safe next-launch recovery. Its elevated cleanup can remove a residual
-adapter through Windows Configuration Manager only after the current interface
-GUID and PnP instance match the protected ownership record. It also retains
+for safe next-launch recovery. Recovery is ownership-aware: its elevated cleanup
+can remove a residual adapter through Windows Configuration Manager only after
+the current interface GUID and PnP instance match the protected ownership
+record, and unrelated WireGuard services and adapters are excluded. It also retains
 route-aware admission-failure reporting, local network-change detection and
 correlation with PBX-side session diagnostics from 0.8.5, the earlier service
 lifecycle corrections and SSH recovery, and 0.8.3's official
@@ -37,10 +39,12 @@ WireGuardNT 1.1 adapter-API activation with memory-only keys. It retains 0.8.1's
    availability and response-derived approved SSH account display, and the 0.8.0 source
    features: password protection, listener migration, PBX policy/status, Allowed
    List and unlock requests, and post-pair SSH elevation. The experimental
-   **Console (Default)** is the default for new installations of authorized My
-   PBXs **Open SSH**. The existing external OpenSSH-backed terminal remains
-   selectable, and existing installations preserve their previous
-   external-terminal choice. Remote Support continues to use its configured
+   **Console (Default)** is the intended default preference for new
+   installations of authorized My PBXs **Open SSH**. The experimental embedded
+   console is currently disabled on the active managed SSH path pending native
+   validation. The existing external OpenSSH-backed terminal remains
+   selectable; existing installations preserve their previous external-terminal
+   choice. Remote Support continues to use its configured
    external terminal. Public-IP roaming and the 0.10.0 changes still require
    native and live-system acceptance. This version is unreleased, not a published download.
 The [version definition](src/app/Version.h), not the manifest assembly identity,
@@ -65,7 +69,7 @@ after verifying the tunnel service, route selection and a fresh management TCP
 probe; the owned browser process job is closed when disconnect is requested or the
 monitor observes tunnel loss. This is a scoped resolver/profile and process
 lifecycle measure, **not universal network confinement**: IP-literal access,
-redirect behavior, browser/OS networking and races while the tunnel disappears
+redirect behaviour, browser/OS networking and races while the tunnel disappears
 are not proven blocked. Do not rely on it as a general egress firewall. The public
 WireGuard endpoint is never treated as a TLS hostname, and certificate errors are
 not bypassed. Native Windows/browser acceptance is still required.
@@ -334,7 +338,9 @@ real-PBX validation.
 4. Select **Open SSH**. TELIPHONES requests a certificate for a fresh in-memory
    session key, checks certificate/host bindings and opens the selected My PBXs
    SSH terminal over the admitted WireGuard connection. **Console (Default)**
-   launches TELIPHONES' integrated native terminal; the existing external
+   identifies the integrated terminal preference for new installations, but
+   the experimental console is currently disabled on the active managed SSH
+   path pending native validation; the existing external
    OpenSSH-backed terminal remains selectable in Settings. The approved account
    and port come from the pairing; there is no manual password or
    fingerprint-acceptance fallback.
@@ -344,19 +350,21 @@ real-PBX validation.
 
 | Terminal | Managed My PBXs SSH | Remote Support |
 |---|---|---|
-| Console (Default) | Default for new installations; existing installations preserve their prior external-terminal choice | Not used |
+| Console (Default) | Intended default for new installations; currently disabled on the active managed SSH path pending native validation | Not used |
 | Windows PowerShell / PowerShell 7 / Windows Terminal / Command Prompt | Supported when selected as the My PBXs SSH terminal | Supported launch options |
 | PuTTY | Not used for managed certificates | Supported by the separate workflow |
 
-The integrated Console uses the existing managed certificate, pinned host key,
-isolated agent and kill-on-close SSH job. Its source includes a libvterm screen
+The experimental integrated Console source uses the existing managed
+certificate, pinned host key, isolated agent and kill-on-close SSH job. Its
+source includes a libvterm screen
 model, MFC renderer and ConPTY-backed OpenSSH path with resize propagation,
 32,767 lines of scrollback and the original ANSI base palette. Portable terminal
 tests do not verify MFC/ConPTY integration or real SSH behavior; native Windows
 and live PBX acceptance remain outstanding. The emulator's scrollback **Copy
 All** joins soft-wrapped rows into logical lines and preserves hard line breaks;
 portable emulator tests cover that behavior, while Windows clipboard integration
-still requires native acceptance.
+still requires native acceptance. Do not treat the preference label as proof
+that the embedded console is available or accepted in the current build.
 
 ## Disconnect, remove or revoke
 
@@ -621,10 +629,9 @@ customer data in an issue.
 ## Verification status
 
 The FreePBX module/root broker source target is 0.9.0.1, protocol 12, and
-unreleased. Its local maintenance archive is available for controlled testing;
-the historical 0.6.7
-archive was intentionally removed from this checkout and predates the proposed
-changes. Earlier Windows CI builds completed for 0.9.0; no matching successful
+unreleased. Its local maintenance archive may be prepared for controlled
+testing; historical module archives are excluded by root `.gitignore` and are
+not retained in this checkout. Earlier Windows CI builds completed for 0.9.0; no matching successful
 0.10.0 run or downloadable artifact can be verified from this checkout, and
 native and functional acceptance is outstanding. The artifact from run
 `43980149884` (artifact `14281389786`)

@@ -1,0 +1,49 @@
+name: Rendezvous tests
+
+on:
+  push:
+    paths:
+      - "transport/**"
+      - "docs/RENDEZVOUS.md"
+      - ".github/workflows/rendezvous-tests.yml"
+  pull_request:
+    paths:
+      - "transport/**"
+      - "docs/RENDEZVOUS.md"
+      - ".github/workflows/rendezvous-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: ${{ matrix.name }} / Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 12
+            image: debian:12
+            python: "3.11"
+          - name: Debian 13
+            image: debian:13
+            python: "3.13"
+          - name: Ubuntu 24.04 LTS
+            image: ubuntu:24.04
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install distribution runtime packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            python3 python3-venv python3-pip ca-certificates systemd iproute2 passwd libc-bin certbot
+          python3 --version
+          test "$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" = "${{ matrix.python }}"
+          command -v systemctl ss groupadd useradd getent certbot
+      - name: Create isolated test environment
+        run: python3 -m venv /tmp/rendezvous-venv
+      - name: Install hash-locked dependencies
+        run: /tmp/rendezvous-venv/bin/python -m pip install --require-hashes -r transport/requirements.lock
+      - name: Run transport tests
+        run: PYTHONDONTWRITEBYTECODE=1 /tmp/rendezvous-venv/bin/python -B -m unittest discover -s transport/tests -v

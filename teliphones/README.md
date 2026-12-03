@@ -2,13 +2,16 @@
 
 Current source targets numeric module **0.9.0.1** and root broker **0.9.0.1**,
 retaining protocol **12**; Windows is independently **0.10.0** in source. The
+last identified tested FreePBX module installation is **0.8.3.15**; that
+historical installation is not the current source target or production approval.
 numeric module version is greater than installed `0.8.3`, so Module Admin can
 recognise an in-place upgrade; its metadata remains monotonic. This source
 restores IPv4 pairing where FreePBX 17 does not generate an IPv6 Custom Service
 only after structurally proving the IPv6 UDP path is closed. Archive validation
-is not production or live-PBX acceptance. The retained historical
-`TELIPHONES-0.6.7.tgz` is the working behavioural baseline; live FreePBX
-acceptance and PHP validation remain separate gates.
+is not production or live-PBX acceptance. Historical module archives are not
+retained in this checkout; obtain any package from a trusted external archive
+and verify its independently published checksum. Live FreePBX acceptance and
+PHP validation remain separate gates.
 The module retains the web-only `ssh=0` form correction, bounded safe-value
 retention and listener diagnostics. Live FreePBX 17 / Debian 12 acceptance
 and native Windows validation remain separate gates.
@@ -107,7 +110,11 @@ administration route. While workstations are paired, the root broker permits
 the WireGuard UDP listener through the PBX host firewall (FreePBX Firewall
 integration); router/NAT port forwarding may still be necessary. SIP/RTP requirements are
 separate from private GUI/SSH access. No relay or universal NAT traversal is
-provided.
+provided for the shipped My PBXs workflow. Its client path is direct WireGuard
+only. The separate optional Rendezvous server implements discovery and relay
+primitives, but is not integrated with the FreePBX module or Windows client.
+Customers still need a reachable direct endpoint and may need router port
+forwarding.
 
 ## Contents
 
@@ -197,18 +204,22 @@ TELIPHONES is a community module and is not listed in the FreePBX online module 
 
 ### Install through Module Admin (recommended)
 
-The 0.9.0.1 module is an unreleased maintenance target. The matching
-`TELIPHONES-0.9.0.1.tgz` archive and checksum are local development artifacts,
-not a release or deployment. The retained
-`TELIPHONES-0.8.3.15.tgz` archive is an earlier version and does not include
-these changes. The prior `TELIPHONES-0.9.0.0.tgz` package is not this update.
-Do not upload either older archive as a 0.9.0.1 package. Any in-place
-upgrade and root broker refresh must preserve workstation configuration,
+The 0.9.0.1 module is an unreleased source target. No matching package or
+checksum is present in this checkout; historical module archives, including
+the last identified tested 0.8.3.15 installation, are not retained here. The
+earlier 0.8.3.15 and 0.9.0.0 versions do not include the current source changes.
+Do not upload an older package as a 0.9.0.1 package. An authorised operator
+must first build a package using the root README's deterministic packaging
+procedure, then independently review its contents and checksum for controlled
+testing; this does not create a release or deployment. Any in-place upgrade
+and root broker refresh must preserve workstation configuration,
 ownership information, credentials and existing security policy; do not
 uninstall TELIPHONES first.
 
-For controlled testing, verify the development package checksum before upload.
-Do not use these instructions to install the older archive as the new target:
+Only after that package has been generated and authorised for controlled
+testing, verify its locally recorded checksum before upload. A checksum created
+beside an archive confirms byte identity, not trusted provenance. Do not use
+these instructions to install an older archive as the new target:
 
 ```bash
 sha256sum -c TELIPHONES-0.9.0.1.tgz.sha256
@@ -221,9 +232,10 @@ to refresh the separately installed root broker. These steps describe the
 Module Admin package path only; do not install on a production PBX, and do not
 interpret successful upload or static validation as live acceptance.
 
-For an independently approved historical 0.6.7 install, the uploaded historical
-archive is available at the repository root. Verify its known SHA-256 before
-use: `c44f4fc9386265d840927b8ce18b400e9de0d3882acc6eef3925351877fea509`.
+For any independently approved historical 0.6.7 install, obtain the package and
+checksum from a trusted external source. The checksum previously recorded for
+that package was `c44f4fc9386265d840927b8ce18b400e9de0d3882acc6eef3925351877fea509`;
+verify it against the trusted source before use.
 
 1. Obtain `TELIPHONES-0.6.7.tgz` and its SHA-256 checksum from a trusted source, then verify the archive:
 
@@ -484,8 +496,10 @@ Do not declare connectivity fixed until the complete sequence succeeds.
 ### After upgrading TELIPHONES
 
 A Module Admin upgrade updates the FreePBX module files but does not necessarily update the separately installed, root-owned broker. TELIPHONES 0.9.0.1 requires broker version 0.9.0.1 and protocol 12. The exact HTTPS certificate hostname may be explicitly configured by an administrator; the broker does not inspect certificate SANs or derive a TLS name from the WireGuard endpoint. Permanent pairing is durable authority with no expiry and does not create an unlimited active session. Confirm that no support session is active, disconnect Windows tunnels, and follow the reviewed root bootstrap only after a matching package exists. Do not restart, reconfigure or disable the normal system SSH service or change administrator accounts.
-**Proposed 0.8.3.15 is an unreleased development candidate.** The TGZ and checksum are prepared for controlled testing but are not production approval or live acceptance.
-**Proposed 0.8.3.15 is an unreleased development candidate.** The TGZ and checksum are prepared for controlled testing but are not production approval or live acceptance.
+**Current source target: 0.9.0.1, unreleased.** The last identified tested
+module installation is 0.8.3.15. Neither statement is production approval or
+current live acceptance. Generate any controlled-review package locally from
+the reviewed source; no matching archive is included in this checkout.
 
 Protocol 5 identifies the certificate endpoint and managed SSH contract shared
 by 0.4.0 and 0.4.1; it does not identify the firewall correction.
@@ -891,7 +905,7 @@ If the table shows **Authorised; no handshake yet**:
 - confirm that the Windows application is connected, and that the UAC prompt was approved;
 - confirm that the hostname or IP address and the UDP port in the pairing are reachable from the workstation's network;
 - check NAT port forwarding: the external UDP port must reach the same PBX listener port;
-- confirm that the router/NAT permits and forwards the WireGuard UDP port (no relay or NAT traversal is provided). On the PBX, inspect the managed WireGuard UDP Custom Service and follow the generated service rule through FreePBX's zone chains. The tunnel integration's **active** status alone does not establish public UDP reachability;
+- confirm that the router/NAT permits and forwards the WireGuard UDP port for the shipped My PBXs direct client path. The separate Rendezvous server's relay primitives are not integrated into My PBXs. On the PBX, inspect the managed WireGuard UDP Custom Service and follow the generated service rule through FreePBX's zone chains. The tunnel integration's **active** status alone does not establish public UDP reachability;
 - check the handshake on the PBX: `wg show tlp-admin latest-handshakes`.
 
 ### The handshake succeeds but FreePBX does not load
@@ -984,7 +998,7 @@ After uninstalling, verify that no `tlp-admin` or `wg-teliphones` interface rema
 - **Fail2Ban ordering gap.** A Fail2Ban INPUT hook externally moved after `fpbxfirewall` can be bypassed by approved workstation traffic until reconciliation withdraws integration. Hooks inserted before `fpbxfirewall` stay ahead of the internal TELIPHONES jump without repair. Reconciliation has no guaranteed deadline.
 - **Assumed FreePBX hook names.** `fpbxfirewall`, `fail2ban-*` and `f2b-*` come from the reported FreePBX 17 test installation and upstream defaults, not FreePBX source. Fail2Ban hooks reached through other chains, and Fail2Ban nftables tables, are not inspected.
 - **IPv4 workstation transport.** TELIPHONES configures WireGuard peers with IPv4 tunnel addresses and does not configure IPv6 tunnel routing. FreePBX's IPv6 public listener is independently inspected: when a generated IPv6 listener is absent, pairing proceeds only after the IPv6 INPUT `DROP` policy and rules prove that no unicast UDP ACCEPT path exists. A potentially exposed or unparseable IPv6 ACCEPT path remains fail-closed.
-- **Direct connectivity only.** No relay or NAT traversal; the PBX's WireGuard UDP port must be reachable through the router/NAT. The broker opens only the PBX host firewall.
+- **Direct connectivity in the shipped My PBXs workflow.** The client path is direct WireGuard only; the PBX's UDP port must be reachable through the router/NAT. The separate Rendezvous server has discovery and relay primitives, but they are not integrated with the FreePBX module or Windows client. The broker opens only the PBX host firewall.
 - **No revocation push.** Windows detects revocation through lost reachability.
 - **Remote Support.** Only On-PBX is implemented. Support-session reachability with FreePBX Firewall enabled is unknown, and no support firewall policy is changed. The temporary SSH service uses root with session-specific keys. No production Checker signer or Console is included.
 - **Framework checks.** Menu metadata, permissions, page POST handling and
@@ -1102,7 +1116,7 @@ Every link above is bundled with the module. The following project documents are
 | `README.md` | Project overview, workflows, quick start and development status |
 | `docs/ARCHITECTURE.md` | Project-wide architecture |
 | `docs/SECURITY.md` | Security model, assurance levels and known limitations |
-| `docs/RENDEZVOUS.md` | Future rendezvous and relay design (not implemented) |
+| `docs/RENDEZVOUS.md` | Rendezvous and relay architecture/design (client integration outstanding) |
 | `desktop/windows/README.md` | Windows installation and everyday usage |
 | `desktop/windows/tests/WINDOWS-READINESS.md` | Detailed native build/CI reference, manual matrix and historical investigations |
 | `gateway/README.md` | Reference Connect gateway |
@@ -1128,7 +1142,8 @@ Never include private keys, credentials, pairing requests or responses, gateway 
 
 TELIPHONES is a UK registered trademark.
 
-TELIPHONES proposed 0.8.3.15 for FreePBX is licensed under GPLv3.
+TELIPHONES FreePBX software, including the current 0.9.0.1 source target, is
+licensed under GPLv3+.
 
 The software grant is **GPL version 3 or, at your option, any later version
 (GPL-3.0-or-later)**, expressed as `GPLv3+` in module metadata. The product
@@ -1164,9 +1179,9 @@ one form with five visual groups, not a wizard. Invalid fields reveal their
 containing panel; server-rejected pairing/enrolment forms reopen on reload.
 Styles and panel events are scoped to TELIPHONES. Layout/control regressions
 and JavaScript behaviour are tested locally, but no browser engine is
-available here: desktop/narrow FreePBX rendering, keyboard interaction and a
-future 0.8.0 upgrade must still be checked in FreePBX 17 after a reviewed
-release package is available.
+available here: desktop/narrow FreePBX rendering, keyboard interaction and
+the 0.9.0.1 source target must still be checked in FreePBX 17 after a reviewed
+controlled-test package is generated.
 
 ### Non-standard management ports
 
@@ -1182,9 +1197,12 @@ redirects from an authorised peer. A listening socket alone is not proof.
 The [historical root-cause report and read-only live-PBX verification procedure](docs/CONNECTIVITY-REGRESSION.md)
 describe confirmed evidence, hypotheses and outstanding release gates.
 Do not install an earlier review archive expecting these source changes.
-The uploaded historical 0.6.7 archive is retained at repository root and its checksum is verified during this review. The 0.8.3.15 development package is not live-accepted. The historical
-0.6.6 archive remains an older package; the obsolete root-level 0.6.5 pair was
-removed. Historical release references are not download availability claims.
+Historical 0.6.7, 0.6.6 and 0.6.5 package references describe older versions;
+those archives are not retained in this checkout. Obtain historical packages
+only from a trusted external source and verify the corresponding checksum.
+The last identified tested installation, 0.8.3.15, is not current source or
+live acceptance. Historical release references are not download availability
+claims.
 Older packages lack the admission diagnostics and responsiveness corrections.
 Verify exact archive/source equality before distribution.
 No publication, live installation

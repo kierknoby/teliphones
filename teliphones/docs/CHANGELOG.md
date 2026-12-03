@@ -40,7 +40,12 @@ session, migration, firewall and SSH acceptance remain outstanding.
 - This is an unreleased development target. Package generation, native Windows
   compilation/UI acceptance and live FreePBX acceptance are not claimed.
 
-## 0.8.3.15, FreePBX generated listener chain verification (unreleased development)
+## 0.8.3.15, FreePBX generated listener chain verification (unreleased development; last identified tested installation)
+
+This version was installed and tested in a controlled environment and is the
+last identified tested module installation. It was not a public release or
+production acceptance. Current repository source has advanced to the unreleased
+0.9.0.1 target; see the entries above for current source changes.
 
 - Recognize declared empty user chains in `iptables -S` as normal RETURN/fallthrough
   when checking rules preceding the FreePBX INPUT hook; undeclared targets remain

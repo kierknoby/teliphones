@@ -17,16 +17,19 @@ broker **0.9.0.1**, protocol **12**.
   only an explicitly configured HTTPS certificate hostname. The operator may
   receive it from an administrator-configured v3 pairing response, or enter it
   later in the saved profile. The response auto-populates the editable pairing
-  field, without deriving the hostname from a WireGuard endpoint. The client uses
-  isolated Edge profile resolver rules and normal certificate validation.
+  field, without deriving the hostname from a WireGuard endpoint. The client
+  supports Microsoft Edge, Google Chrome and Brave with an isolated profile,
+  explicit resolver rules and normal certificate validation; the documented
+  limitations are not universal network confinement. Native browser/lifecycle
+  acceptance remains outstanding.
   HTTP primaries are rejected with administrator guidance to approve a
   certificate-valid HTTPS primary, configure its hostname locally, and explicitly
   pair again; services are never reordered and existing pairings/firewall
   permissions are not rewritten. This is not universal network confinement;
   redirects, IP literals and tunnel-loss races remain acceptance limitations.
-  Owned Edge process jobs close on disconnect or detected tunnel loss.
+  Owned supported-browser process jobs close on disconnect or detected tunnel loss.
 - Portable recovery and management URL policy tests are included. Native Windows
-  cleanup, Edge behavior, and browser session lifecycle remain required acceptance
+  cleanup, supported-browser behaviour, and browser session lifecycle remain required acceptance
   gates.
 
 - Bound service establishment, WireGuard authentication and controller admission;

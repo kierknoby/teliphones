@@ -21,8 +21,7 @@ const moduleVersion = fs.readFileSync(path.join(root, 'teliphones/module.xml'), 
   .match(/<version>([^<]+)<\/version>/)[1];
 const brokerVersion = fs.readFileSync(path.join(root, 'teliphones/support_broker.py'), 'utf8')
   .match(/^VERSION = "([^"]+)"/m)[1];
-const currentModuleVersion = '0.8.3.15';
-const currentBrokerVersion = '0.8.3.15';
+const lastTestedModuleVersion = '0.8.3.15';
 const developmentModuleVersion = '0.9.0.1';
 
 test('all site pages have valid local links, assets and unique fragment targets', () => {
@@ -55,23 +54,21 @@ test('current product and installation copy matches independent source versions'
   assert.equal(moduleVersion, brokerVersion, 'Module and broker source versions must match');
   assert.equal(moduleVersion, developmentModuleVersion,
     'The module source version must match the unreleased development target');
-  assert.equal(currentModuleVersion, currentBrokerVersion,
-    'The website distribution status must retain the currently tested package version');
   assert.equal(version, '0.10.0');
   for (const name of ['index.html', 'windows/index.html', 'downloads/index.html',
     'freepbx/index.html', 'faq/index.html', 'about/index.html', 'roadmap/index.html']) {
     const html = contents.get(path.join(site, name));
     assert.ok(html.includes(version), `${name}: missing Windows ${version}`);
-    assert.ok(html.includes(currentModuleVersion), `${name}: missing module ${currentModuleVersion}`);
+    assert.ok(html.includes(lastTestedModuleVersion), `${name}: missing last tested module ${lastTestedModuleVersion}`);
   }
   for (const name of ['index.html', 'about/index.html', 'downloads/index.html', 'freepbx/index.html',
     'roadmap/index.html', 'security/index.html', 'docs/index.html', 'docs/getting-started/index.html',
     'docs/troubleshooting/index.html', 'faq/index.html']) {
-    assert.ok(contents.get(path.join(site, name)).includes(currentModuleVersion),
-      `${name}: missing FreePBX version ${currentModuleVersion}`);
+    assert.ok(contents.get(path.join(site, name)).includes(lastTestedModuleVersion),
+      `${name}: missing last tested FreePBX version ${lastTestedModuleVersion}`);
   }
   for (const [file, html] of contents) {
-    assert.doesNotMatch(html, /0\.7\.0|0\.6\.0|protocol 7|broker 0\.6\.[45]|0\.9\.0/, file);
+    assert.doesNotMatch(html, /0\.7\.0|0\.6\.0|protocol 7|broker 0\.6\.[45]|0\.9\.0(?!\.1)/, file);
     assert.doesNotMatch(html, /TELIPHONES-0\.8\.2\.tgz|TELIPHONES-0\.6\.7\.tgz|historical 0\.6\.7/, file);
   }
   for (const name of ['index.html', 'features/index.html', 'downloads/index.html',
@@ -85,11 +82,11 @@ test('current product and installation copy matches independent source versions'
     'docs/troubleshooting/index.html']) {
     const html = contents.get(path.join(site, name));
     assert.match(html, /0\.10\.0/, `${name}: missing Windows development target`);
-    assert.match(html, /0\.8\.3\.15/, `${name}: missing current module version`);
+    assert.match(html, /0\.8\.3\.15/, `${name}: missing last tested module installation`);
   }
   const windowsPage = contents.get(path.join(site, 'windows/index.html'));
   for (const phrase of ['certificate-validated', 'HTTPS as the primary management service',
-    'Microsoft Edge', 'private WireGuard address', 'No engineer public-IP trust',
+    'Chrome or Brave', 'private WireGuard address', 'No engineer public-IP trust',
     'permanent Windows DNS/hosts-file change', 'universal browser network isolation',
     'HTTPS Hostname...', 'disconnected', 'regardless of the general browser preference',
     'Normal TLS certificate validation remains enabled',
@@ -113,7 +110,7 @@ test('current product and installation copy matches independent source versions'
       `${name}: must identify the experimental built-in console as disabled`);
   }
   assert.match(contents.get(path.join(site, 'windows/index.html')), /While the workstation is disconnected[\s\S]*HTTPS Hostname\.\.\./i);
-  assert.match(contents.get(path.join(site, 'windows/index.html')), /Secure HTTPS administration always launches Microsoft Edge[\s\S]*regardless of the general browser preference/i);
+  assert.match(contents.get(path.join(site, 'windows/index.html')), /Secure HTTPS administration launches the selected supported Edge, Chrome or Brave browser[\s\S]*regardless of the general browser preference/i);
   assert.match(contents.get(path.join(site, 'windows/index.html')), /never bypass certificate errors/i);
   const windowsConnect = contents.get(path.join(site, 'windows/index.html'))
     .slice(contents.get(path.join(site, 'windows/index.html')).indexOf('<section id="connect">'),
@@ -124,18 +121,19 @@ test('current product and installation copy matches independent source versions'
     'features/index.html', 'faq/index.html', 'freepbx/index.html']) {
     const html = contents.get(path.join(site, name));
     assert.ok(html.includes('HTTPS Hostname...'), `${name}: missing hostname setup control`);
-    assert.match(html, /Microsoft Edge[\s\S]*browser preference|browser preference[\s\S]*Microsoft Edge/i,
-      `${name}: must distinguish the secure Edge launch from browser preference`);
+    assert.match(html, /selected supported Edge, Chrome or Brave browser/i,
+      `${name}: must describe the selected secure browser set`);
   }
   assert.doesNotMatch(windowsPage, /0\.10\.0 (?:is )?(?:released|signed|production-ready|publicly downloadable)/i);
 });
 
 test('download guidance distinguishes package, CI artifact and acceptance', () => {
   const downloads = contents.get(path.join(site, 'downloads/index.html'));
-  assert.match(downloads, /No 0\.10\.0 build is available/);
-  assert.match(downloads, /preserve existing published download links and version information/i);
+  assert.match(downloads, /No matching 0\.10\.0 build is available/);
+  assert.match(downloads, /No new package, Windows build or release is announced/i);
   assert.doesNotMatch(downloads, /TELIPHONES-Windows-x64|43980149884|14281389786/);
-  assert.match(downloads, /does not announce a new public release or provide an approved 0\.10\.0 download/);
+  assert.match(downloads, /latest 0\.9\.0\.1 source target is not a published or production-approved package/i);
+  assert.match(downloads, /Rendezvous server source[\s\S]*No client download/i);
   const security = contents.get(path.join(site, 'security/index.html'));
   assert.match(security, /No 0\.10\.0 build is available/);
   assert.match(security, /crash report for the experimental built-in console remains unresolved/i);
@@ -144,9 +142,9 @@ test('download guidance distinguishes package, CI artifact and acceptance', () =
 
 test('site describes deployment evidence without claiming publication', () => {
   const about = contents.get(path.join(site, 'about/index.html'));
-  assert.match(about, /no local evidence establishes the deployment target, deployed revision/);
+  assert.match(about, /No local evidence establishes the public deployment target or deployed revision/);
   assert.match(about, /deployment has not been performed/);
-  assert.match(about, /separate static-site ZIP snapshot differ/);
+  assert.match(about, /website distribution ZIP is a local snapshot generated from the website source/);
 });
 
 test('pairing guide distinguishes approval and independent product versions', () => {
@@ -155,12 +153,26 @@ test('pairing guide distinguishes approval and independent product versions', ()
   assert.equal((pairing.match(/<li>/g) || []).length, 8);
   for (const phrase of ['Request access', 'Complete pairing', 'Generate request', 'Copy request',
     'Save connection', 'Changing name/access', 'read-only', 'not independently signed',
-    'currently tested FreePBX module installation', '0.8.3.15']) {
+    'last identified tested FreePBX module installation', '0.8.3.15']) {
     assert.ok(pairing.includes(phrase), `Missing pairing guidance: ${phrase}`);
   }
-  assert.match(contents.get(path.join(site, 'downloads/index.html')), /currently tested FreePBX module package is <strong>0\.8\.3\.15/);
-  assert.match(contents.get(path.join(site, 'downloads/index.html')), /No 0\.10\.0 build is available/);
+  assert.match(contents.get(path.join(site, 'downloads/index.html')), /last identified tested FreePBX module installation is <strong>0\.8\.3\.15/);
+  assert.match(contents.get(path.join(site, 'downloads/index.html')), /No matching 0\.10\.0 build is available/);
   assert.match(contents.get(path.join(site, 'about/index.html')), /localStorage/);
+});
+
+test('Rendezvous status separates server primitives from future client modes', () => {
+  const rendezvous = contents.get(path.join(site, 'rendezvous/index.html'));
+  assert.match(rendezvous, /Direct/);
+  assert.match(rendezvous, /Automatic/);
+  assert.match(rendezvous, /Relay Only/);
+  assert.match(rendezvous, /FreePBX and Windows transport adapters[\s\S]*direct NAT traversal[\s\S]*fallback orchestration[\s\S]*are not implemented/i);
+  assert.match(rendezvous, /The existing client and module do not offer Relay Only, Automatic or a no-port-forwarding path/i);
+  assert.match(rendezvous, /Debian 12, Debian 13 and Ubuntu 24\.04 LTS/);
+  assert.match(rendezvous, /Ubuntu\/Python 3\.12 CI has not yet been verified by a successful run/i);
+  assert.match(rendezvous, /recorded local run of the transport regression suite reports 106 passing tests under Python 3\.13/i);
+  const gettingStarted = contents.get(path.join(site, 'docs/getting-started/index.html'));
+  assert.match(gettingStarted, /still requires a reachable direct endpoint/);
 });
 
 test('existing Windows CI runs offline website checks and propagates failure', () => {

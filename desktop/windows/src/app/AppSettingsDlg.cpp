@@ -155,11 +155,12 @@ BOOL CAppSettingsDlg::OnInitDialog() {
     if (GetMonitorInfo(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
         CRect work(monitor.rcWork), window;
         GetWindowRect(&window);
-        const int width = std::min(window.Width(), work.Width());
-        const int height = std::min(window.Height(), work.Height());
-        const int x = std::clamp<int>(window.left, work.left, work.right - width);
-        const int y = std::clamp<int>(window.top, work.top, work.bottom - height);
-        SetWindowPos(nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        const LONG width = std::min(window.Width(), work.Width());
+        const LONG height = std::min(window.Height(), work.Height());
+        const LONG x = std::clamp(window.left, work.left, work.right - width);
+        const LONG y = std::clamp(window.top, work.top, work.bottom - height);
+        SetWindowPos(nullptr, static_cast<int>(x), static_cast<int>(y), static_cast<int>(width),
+                 static_cast<int>(height), SWP_NOZORDER | SWP_NOACTIVATE);
     }
     // Work-area clamping may resize the outer window; use its resulting client
     // dimensions as the baseline for footer and scroll layout.
@@ -221,7 +222,7 @@ void CAppSettingsDlg::Arrange() {
     info.nPage = static_cast<UINT>(viewportClient.Height());
     info.nPos = scrollOffset_;
     viewport_->SetScrollInfo(SB_VERT, &info, TRUE);
-    viewport_->ShowScrollBar(SB_VERT, contentExtent_ > static_cast<int>(info.nPage), TRUE);
+    viewport_->ShowScrollBar(SB_VERT, contentExtent_ > static_cast<int>(info.nPage));
     viewport_->GetClientRect(&viewportClient);
     info.nPage = static_cast<UINT>(viewportClient.Height());
     viewport_->SetScrollInfo(SB_VERT, &info, TRUE);
@@ -276,10 +277,10 @@ void CAppSettingsDlg::Arrange() {
             CRect child;
             ::GetWindowRect(item.window, &child);
             viewport_->ScreenToClient(&child);
-            const int childLeft = child.left;
-            const int childRight = child.right;
-            const int childTop = child.top;
-            const int childBottom = child.bottom;
+            const LONG childLeft = child.left;
+            const LONG childRight = child.right;
+            const LONG childTop = child.top;
+            const LONG childBottom = child.bottom;
             if (!found) {
                 bounds = CRect(childLeft, childTop, childRight, childBottom);
                 found = true;
@@ -310,9 +311,11 @@ void CAppSettingsDlg::Arrange() {
             ::SetWindowRgn(frame.window, nullptr, TRUE);
             continue;
         }
-        const int clipTop = std::clamp<LONG>(-frameRect.top, 0, frameRect.Height());
-        const int clipBottom = std::clamp<LONG>(viewportClient.Height() - frameRect.top, clipTop, frameRect.Height());
-        HRGN clip = ::CreateRectRgn(0, clipTop, std::max(0, frameRect.Width()), clipBottom);
+        const LONG clipTop = std::clamp<LONG>(-frameRect.top, 0, frameRect.Height());
+        const LONG clipBottom = std::clamp<LONG>(viewportClient.Height() - frameRect.top, clipTop, frameRect.Height());
+        HRGN clip = ::CreateRectRgn(0, static_cast<int>(clipTop),
+                        static_cast<int>(std::max<LONG>(0, frameRect.Width())),
+                        static_cast<int>(clipBottom));
         if (clip && !::SetWindowRgn(frame.window, clip, TRUE)) ::DeleteObject(clip);
     }
     for (const auto& item : footerControls_) {
@@ -467,7 +470,7 @@ void CAppSettingsDlg::OnGetMinMaxInfo(MINMAXINFO* info) {
     const int footerWidth = std::max(MulDiv(8, dpi, 96),
         MulDiv(54 + 56 + 8 + 8, dpi, 96));
     info->ptMinTrackSize.x = MulDiv(430, dpi, 96);
-    info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x, footerWidth);
+    info->ptMinTrackSize.x = std::max<LONG>(info->ptMinTrackSize.x, footerWidth);
     info->ptMinTrackSize.y = MulDiv(300, dpi, 96);
 }
 

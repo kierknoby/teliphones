@@ -15,11 +15,9 @@ admits management traffic only for an active session lease.
 
 Source targets: Windows **0.10.0**, unreleased module and broker **0.9.0.1**,
 protocol **12**. These component versions are independent. The local 0.9.0.1
-package is a development artifact; the retained 0.8.3.15 archive
-is historical and does not contain these changes. The target is not live-accepted
-or production-approved. The historical 0.6.7 archive
-was intentionally removed from this checkout and did not contain these source
-changes. The historical 0.6.7 milestone added bounded persistent diagnostics
+package is a development artifact; historical module archives are not retained
+in this checkout. The target is not live-accepted or production-approved.
+Historical 0.6.7 did not contain these source changes. That milestone added bounded persistent diagnostics
 correlating each recorded Windows attempt with PBX admission, response delivery,
 lock contention and controller/reconciliation state. It retained the 0.6.6
 nftables feedback-loop correction and earlier durable revocation and verified
@@ -154,10 +152,10 @@ choice, show explicit SSH authorisation status, and use temporary inline
 clipboard feedback instead of success dialogues. Module and Windows versions
 are independent; the current source targets are proposed, unreleased FreePBX
 **0.9.0.1**, root broker **0.9.0.1**, protocol **12** and Windows **0.10.0**.
-The 0.9.0.1 package is for controlled maintenance review; the retained 0.8.3.15 archive
-is historical and does not contain these changes. The target is not
-production-ready or live-accepted; the historical 0.6.7 archive was removed
-from this checkout and did not contain these changes.
+The 0.9.0.1 package is for controlled maintenance review; historical module
+archives are not retained in this checkout and do not contain these changes.
+The target is not production-ready or live-accepted. Historical 0.6.7 did not
+contain these changes.
 
 When a pairing is Locked, an approved managed SSH listener and its short-lived
 certificate API bind to the dedicated `tlpw...` interface and tunnel address.

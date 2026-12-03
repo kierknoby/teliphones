@@ -94,6 +94,7 @@ private:
     void ShowStep();
     void GetStarted(StartAction action);
     void Arrange();
+    void UpdateScrollInfo();
     void ScrollTo(int offset);
     void RevealFocusedControl();
     int FooterBottomGap(const LayoutControl& item) const;

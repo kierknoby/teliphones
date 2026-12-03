@@ -21,6 +21,8 @@ protected:
     void OnCancel() override;
     afx_msg void OnSize(UINT type, int cx, int cy);
     afx_msg void OnTimer(UINT_PTR timerId);
+    afx_msg BOOL OnMouseWheel(UINT flags, short delta, CPoint point);
+    afx_msg void OnMove(int x, int y);
     afx_msg LRESULT OnTerminalInput(WPARAM, LPARAM);
     afx_msg LRESULT OnTerminalScroll(WPARAM, LPARAM);
     afx_msg LRESULT OnPasteError(WPARAM, LPARAM);

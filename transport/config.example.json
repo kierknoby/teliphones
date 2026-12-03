@@ -1,0 +1,22 @@
+{
+  "provider_id": "example-provider",
+  "public_hostname": "rendezvous.example.org",
+  "enrolled_pbxs": {
+    "example-pbx": "REPLACE_WITH_ENROLLED_PBX_ED25519_PUBLIC_KEY_BASE64URL"
+  },
+  "tcp_host": "127.0.0.1",
+  "tcp_port": 8443,
+  "udp_host": "127.0.0.1",
+  "udp_port": 51822,
+  "allow_loopback_candidates": false,
+  "tls_cert": "/etc/teliphones-rendezvous/fullchain.pem",
+  "tls_key": "/etc/teliphones-rendezvous/privkey.pem",
+  "limits": {
+    "source_connections": 64,
+    "source_pending": 8,
+    "source_auth_rate": 8,
+    "source_auth_burst": 24
+  },
+  "metrics_path": "",
+  "metrics_interval": 30
+}

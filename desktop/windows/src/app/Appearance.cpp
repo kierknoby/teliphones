@@ -865,11 +865,12 @@ private:
             win::ThrowLastError("Find TELIPHONES message work area");
         CRect rectangle;
         GetWindowRect(&rectangle);
-        const int width = std::min<int>(rectangle.Width(), monitor.rcWork.right - monitor.rcWork.left);
-        const int height = std::min<int>(rectangle.Height(), monitor.rcWork.bottom - monitor.rcWork.top);
-        const int x = std::clamp<int>(rectangle.left, monitor.rcWork.left, monitor.rcWork.right - width);
-        const int y = std::clamp<int>(rectangle.top, monitor.rcWork.top, monitor.rcWork.bottom - height);
-        SetWindowPos(nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        const LONG width = std::min(rectangle.Width(), monitor.rcWork.right - monitor.rcWork.left);
+        const LONG height = std::min(rectangle.Height(), monitor.rcWork.bottom - monitor.rcWork.top);
+        const LONG x = std::clamp(rectangle.left, monitor.rcWork.left, monitor.rcWork.right - width);
+        const LONG y = std::clamp(rectangle.top, monitor.rcWork.top, monitor.rcWork.bottom - height);
+        SetWindowPos(nullptr, static_cast<int>(x), static_cast<int>(y), static_cast<int>(width),
+                 static_cast<int>(height), SWP_NOZORDER | SWP_NOACTIVATE);
         CRect client;
         GetClientRect(&client);
         const int margin = Scale(m_hWnd, 10), gap = Scale(m_hWnd, 8);

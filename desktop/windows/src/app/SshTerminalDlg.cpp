@@ -834,14 +834,16 @@ void CSshTerminalDlg::UpdatePasteButton() {
     ScreenToClient(&viewRect);
     const int cellWidth = std::max(1, terminalView_->CellWidth());
     const int cellHeight = std::max(1, terminalView_->CellHeight());
-    const int maximumX = std::max(viewRect.left + 4, viewRect.right - 78);
-    const int x = std::clamp(viewRect.left + column * cellWidth, viewRect.left + 4, maximumX);
-    const int cursorScreenY = viewRect.top + row * cellHeight;
-    const int maximumY = std::max(viewRect.top + 4, viewRect.bottom - 28);
-    const int y = std::clamp(cursorScreenY + cellHeight + 3, viewRect.top + 4, maximumY);
-    button->MoveWindow(x, y, 74, 22);
+    const LONG minimumX = viewRect.left + 4;
+    const LONG maximumX = std::max<LONG>(minimumX, viewRect.right - 78);
+    const LONG x = std::clamp<LONG>(viewRect.left + column * cellWidth, minimumX, maximumX);
+    const LONG minimumY = viewRect.top + 4;
+    const LONG cursorScreenY = viewRect.top + row * cellHeight;
+    const LONG maximumY = std::max<LONG>(minimumY, viewRect.bottom - 28);
+    const LONG y = std::clamp<LONG>(cursorScreenY + cellHeight + 3, minimumY, maximumY);
+    button->MoveWindow(static_cast<int>(x), static_cast<int>(y), 74, 22);
     button->ShowWindow(HasTextClipboard(m_hWnd) ? SW_SHOWNA : SW_HIDE);
-    pastePosition_ = CPoint(x, y);
+    pastePosition_ = CPoint(static_cast<int>(x), static_cast<int>(y));
     pastePositionValid_ = true;
 }
 
