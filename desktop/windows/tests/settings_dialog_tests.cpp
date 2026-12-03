@@ -287,6 +287,11 @@ void RunSettingsDialogTests(CWnd* parent) {
                   "initial Settings window fits the monitor work area");
     checkSettingsFooterWithinClient(dialog, "initial");
     checkSettingsViewportGeometry(dialog, "initial");
+    CWnd* viewport = dialog.GetDlgItem(IDC_SETTINGS_VIEWPORT);
+    SCROLLINFO initialScroll{sizeof(initialScroll), SIF_RANGE | SIF_PAGE | SIF_POS};
+    checkSettings(viewport->GetScrollInfo(SB_VERT, &initialScroll) != FALSE &&
+                  initialScroll.nMax - static_cast<int>(initialScroll.nPage) > 0,
+                  "initial Settings layout computes a usable vertical scroll range before first display");
     checkNoSettingsOverlap(dialog, "initial");
 
     CWnd* browser = dialog.GetDlgItem(IDC_APPS_BROWSER);
@@ -315,7 +320,6 @@ void RunSettingsDialogTests(CWnd* parent) {
     checkSettingsFooterWithinClient(dialog, "compact-resize");
     checkSettingsViewportGeometry(dialog, "compact-resize");
     SCROLLINFO scroll{sizeof(scroll), SIF_RANGE | SIF_PAGE | SIF_POS};
-    CWnd* viewport = dialog.GetDlgItem(IDC_SETTINGS_VIEWPORT);
     checkSettings(viewport->GetScrollInfo(SB_VERT, &scroll) != FALSE && scroll.nMax > 0 &&
                   scroll.nMax - static_cast<int>(scroll.nPage) > 0,
                   "small Settings window exposes a vertical scroll range");

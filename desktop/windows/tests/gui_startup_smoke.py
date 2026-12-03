@@ -23,6 +23,7 @@ from pathlib import Path
 IDOK = 1
 IDC_OPEN_SSH = 1010
 IDC_APPS_HEADING = 1300
+IDC_SETTINGS_VIEWPORT = 1325
 IDC_MESSAGE_TEXT = 1415
 WM_NULL = 0x0000
 WM_CLOSE = 0x0010
@@ -474,7 +475,8 @@ def complete_first_run(launch, timeout, preferences_file):
             launch.reject_unexpected(stage, {wizard, launch.dialog(is_main_window_title)})
             if not windows.user32.IsWindow(wizard):
                 launch.fail(f"the wizard closed before {stage}.")
-            return (windows.control_text(wizard, IDC_APPS_HEADING), windows.control_text(wizard, IDOK)) == (heading, action)
+            viewport = windows.control(wizard, IDC_SETTINGS_VIEWPORT)
+            return (windows.control_text(viewport, IDC_APPS_HEADING), windows.control_text(wizard, IDOK)) == (heading, action)
 
         launch.wait(stage, timeout, reached)
         if heading == WIZARD_STEPS[1][0]:

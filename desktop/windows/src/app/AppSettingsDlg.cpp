@@ -27,6 +27,10 @@ int ScaleDialogUnits(int value, int dpi, int referenceDpi) {
     return MulDiv(value, dpi, referenceDpi);
 }
 
+bool IsLayoutVisible(HWND window) {
+    return ::IsWindow(window) && (::GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
 }  // namespace
 
 BEGIN_MESSAGE_MAP(CSettingsViewport, CWnd)
@@ -206,7 +210,7 @@ void CAppSettingsDlg::Arrange() {
     const int baseViewportWidth = std::max(1, initialViewportWidth_);
     int visibleExtent = 0;
     for (const auto& item : layoutControls_) {
-        if (!::IsWindowVisible(item.window) || std::any_of(sectionFrames_.begin(), sectionFrames_.end(),
+        if (!IsLayoutVisible(item.window) || std::any_of(sectionFrames_.begin(), sectionFrames_.end(),
                 [&item](const SectionFrame& frame) { return frame.window == item.window; })) continue;
         visibleExtent = std::max(visibleExtent, scale(item.original.bottom));
     }
@@ -222,7 +226,9 @@ void CAppSettingsDlg::Arrange() {
     info.nPage = static_cast<UINT>(viewportClient.Height());
     info.nPos = scrollOffset_;
     viewport_->SetScrollInfo(SB_VERT, &info, TRUE);
-    viewport_->ShowScrollBar(SB_VERT, contentExtent_ > static_cast<int>(info.nPage));
+    // Keep the viewport's WS_VSCROLL ownership established by the dialog resource
+    // through initial layout and later resizes. A full-size Settings page may not
+    // need scrolling, but compact sizes can; the range/page determine when it is used.
     viewport_->GetClientRect(&viewportClient);
     info.nPage = static_cast<UINT>(viewportClient.Height());
     viewport_->SetScrollInfo(SB_VERT, &info, TRUE);
@@ -257,11 +263,11 @@ void CAppSettingsDlg::Arrange() {
                        SWP_NOZORDER | SWP_NOACTIVATE);
     }
     for (const auto& frame : sectionFrames_) {
-        if (!::IsWindowVisible(frame.window)) continue;
+        if (!IsLayoutVisible(frame.window)) continue;
         CRect bounds;
         bool found = false;
         for (const auto& item : layoutControls_) {
-            if (item.window == frame.window || !::IsWindowVisible(item.window) ||
+            if (item.window == frame.window || !IsLayoutVisible(item.window) ||
                 std::any_of(sectionFrames_.begin(), sectionFrames_.end(), [&item](const SectionFrame& other) {
                     return other.window == item.window;
                 })) continue;
@@ -303,7 +309,7 @@ void CAppSettingsDlg::Arrange() {
         }
     }
     for (const auto& frame : sectionFrames_) {
-        if (!::IsWindowVisible(frame.window)) continue;
+        if (!IsLayoutVisible(frame.window)) continue;
         CRect frameRect;
         ::GetWindowRect(frame.window, &frameRect);
         viewport_->ScreenToClient(&frameRect);
@@ -334,7 +340,7 @@ void CAppSettingsDlg::Arrange() {
     }
     if (!footerControls_.empty()) {
         std::vector<const LayoutControl*> visibleFooter;
-        for (const auto& item : footerControls_) if (::IsWindowVisible(item.window)) visibleFooter.push_back(&item);
+        for (const auto& item : footerControls_) if (IsLayoutVisible(item.window)) visibleFooter.push_back(&item);
         std::sort(visibleFooter.begin(), visibleFooter.end(), [](const LayoutControl* left, const LayoutControl* right) {
             CRect leftRect, rightRect;
             ::GetWindowRect(left->window, &leftRect);
@@ -391,7 +397,7 @@ void CAppSettingsDlg::UpdateScrollInfo() {
 LONG CAppSettingsDlg::FooterTop(const CRect& client) const {
     LONG top = client.bottom;
     for (const auto& item : footerControls_) {
-        if (!::IsWindowVisible(item.window)) continue;
+        if (!IsLayoutVisible(item.window)) continue;
         const int height = MulDiv(item.original.Height(), layoutDpi_, initialDpi_);
         top = std::min<LONG>(top, client.bottom - FooterBottomGap(item) - height);
     }

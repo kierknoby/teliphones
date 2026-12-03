@@ -190,6 +190,8 @@ class BuildLayoutTests(unittest.TestCase):
                          "wait_for_main_without_wizard(launch, startup_timeout)", "windows.click(wizard, IDOK)",
                          "the completed first-run wizard was shown again"):
             self.assertIn(required, smoke)
+        self.assertIn("IDC_SETTINGS_VIEWPORT = 1325", smoke)
+        self.assertIn("windows.control_text(viewport, IDC_APPS_HEADING)", smoke)
         # The smoke test must only press the wizard's own primary button; never the installer or setup actions.
         self.assertEqual(re.findall(r"windows\.click\(\w+, (\w+)\)", smoke), ["IDOK"])
         spec = importlib.util.spec_from_file_location("gui_startup_smoke", ROOT / "tests/gui_startup_smoke.py")
@@ -1765,6 +1767,9 @@ endfunction()
         self.assertIn("WS_THICKFRAME", dialog.split("STYLE", 1)[1].split("\n", 1)[0])
         self.assertIn('IDC_SETTINGS_VIEWPORT, "STATIC", WS_CLIPCHILDREN | WS_VSCROLL', dialog)
         self.assertIn("SubclassWindow(viewportWindow)", source)
+        self.assertNotIn("viewport_->ShowScrollBar", source)
+        self.assertIn("bool IsLayoutVisible(HWND window)", source)
+        self.assertIn("if (!IsLayoutVisible(item.window)", source)
         self.assertIn("void CSettingsViewport::OnVScroll", source)
         self.assertIn("UpdateScrollInfo();", source)
         self.assertIn("viewport_->GetClientRect(&viewportClient)", source)
