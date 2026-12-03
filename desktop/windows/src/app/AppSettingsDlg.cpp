@@ -42,10 +42,7 @@ void CSettingsViewport::OnVScroll(UINT code, UINT position, CScrollBar* bar) {
 }
 
 BOOL CSettingsViewport::OnCommand(WPARAM wparam, LPARAM lparam) {
-    if (owner_) {
-        owner_->SendMessage(WM_COMMAND, wparam, lparam);
-        return TRUE;
-    }
+    if (owner_ && owner_->SendMessage(WM_COMMAND, wparam, lparam)) return TRUE;
     return CWnd::OnCommand(wparam, lparam);
 }
 
