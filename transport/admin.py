@@ -409,6 +409,8 @@ def safe_extract_backup(archive: Path, destination: Path, allowed_roots: set[str
 
 
 def load_ownership_manifest(layout: Layout, *, expected_uid: int = 0) -> dict:
+    from .operations import validate_venv_symlink
+
     path = layout.ownership_manifest
     if path.is_symlink() or not path.is_file():
         raise ValueError("installation ownership manifest is missing or unsafe; refusing removal")
@@ -441,22 +443,55 @@ def load_ownership_manifest(layout: Layout, *, expected_uid: int = 0) -> dict:
             raise ValueError("release inventory is malformed")
         actual = set()
         for root, directories, filenames in os.walk(base, followlinks=False):
-            if Path(root).is_symlink():
-                raise ValueError("symlink in managed release blocks removal")
-            for name in directories:
+            root_path = Path(root)
+            root_info = root_path.lstat()
+            if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != expected_uid
+                    or root_info.st_dev != releases_info.st_dev):
+                raise ValueError(f"unsafe or unowned directory in managed release: {root_path}")
+            for name in list(directories):
                 candidate = Path(root) / name
-                if candidate.is_symlink():
-                    raise ValueError("symlink in managed release blocks removal")
+                info = candidate.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    try:
+                        target = validate_venv_symlink(candidate,
+                                                       expected_uid=expected_uid,
+                                                       expected_device=base.stat().st_dev)
+                    except (OSError, ValueError) as exc:
+                        raise ValueError(f"symlink in managed release blocks removal: {candidate}") from exc
+                    relative = str(candidate.relative_to(base))
+                    recorded = files.get(relative)
+                    if recorded not in (None, {"symlink": target}):
+                        raise ValueError(f"unrecorded or modified release symlink blocks removal: {candidate}")
+                    if recorded is not None:
+                        actual.add(relative)
+                    directories.remove(name)
+                elif not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid or info.st_dev != releases_info.st_dev:
+                    raise ValueError(f"unsafe or unowned directory in managed release: {candidate}")
             for name in filenames:
                 candidate = Path(root) / name
-                if candidate.is_symlink() or not candidate.is_file():
+                info = candidate.lstat()
+                if stat.S_ISLNK(info.st_mode):
+                    try:
+                        target = validate_venv_symlink(candidate,
+                                                       expected_uid=expected_uid,
+                                                       expected_device=base.stat().st_dev)
+                    except (OSError, ValueError) as exc:
+                        raise ValueError(f"symlink in managed release blocks removal: {candidate}") from exc
+                    relative = str(candidate.relative_to(base))
+                    recorded = files.get(relative)
+                    if recorded not in (None, {"symlink": target}):
+                        raise ValueError(f"unrecorded or modified release symlink blocks removal: {candidate}")
+                    if recorded is not None:
+                        actual.add(relative)
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid or info.st_dev != releases_info.st_dev:
                     raise ValueError("unexpected object in managed release blocks removal")
                 relative = str(candidate.relative_to(base))
                 actual.add(relative)
                 recorded = files.get(relative)
                 if (not isinstance(recorded, dict)
                         or hashlib.sha256(candidate.read_bytes()).hexdigest() != recorded.get("sha256")
-                        or stat.S_IMODE(candidate.stat().st_mode) != recorded.get("mode")):
+                    or stat.S_IMODE(info.st_mode) != recorded.get("mode")):
                     raise ValueError(f"unrecorded or modified release file blocks removal: {candidate}")
         if actual != set(files):
             raise ValueError(f"release inventory mismatch blocks removal: {base}")
@@ -476,17 +511,36 @@ def verified_tree_targets(path: Path, *, expected_uid: int = 0) -> list[Path]:
         raise ValueError(f"refusing unowned or non-directory target: {path}")
     device = root_info.st_dev
     targets = []
+    from .operations import validate_venv_symlink
+
     for base, directories, files in os.walk(path, topdown=True, followlinks=False):
         base_path = Path(base)
         for name in list(directories):
             item = base_path / name
             info = item.lstat()
-            if stat.S_ISLNK(info.st_mode) or info.st_dev != device or info.st_uid != expected_uid:
+            if stat.S_ISLNK(info.st_mode):
+                try:
+                    validate_venv_symlink(item, expected_uid=expected_uid,
+                                          expected_device=device)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"unsafe symlink blocks removal: {item}") from exc
+                directories.remove(name)
+                targets.append(item)
+                continue
+            if info.st_dev != device or info.st_uid != expected_uid:
                 raise ValueError(f"unsafe, mounted or unowned child blocks removal: {item}")
             targets.append(item)
         for name in files:
             item = base_path / name
             info = item.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                try:
+                    validate_venv_symlink(item, expected_uid=expected_uid,
+                                          expected_device=device)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"unsafe symlink blocks removal: {item}") from exc
+                targets.append(item)
+                continue
             if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_uid != expected_uid:
                 raise ValueError(f"unsafe or unowned child blocks removal: {item}")
             targets.append(item)
@@ -777,7 +831,7 @@ def cmd_uninstall(args, layout: Layout) -> int:
     # Validate that the active pointer resolves to the manifest's release.
     source = installed_source(layout)
     recorded_release = Path(manifest.get("release", ""))
-    if source.parent != recorded_release.resolve() or recorded_release.parent != layout.releases:
+    if source != recorded_release.resolve() or recorded_release.parent != layout.releases:
         raise ValueError("active release does not match the root-owned installation manifest")
     protected_metadata = {layout.ownership_manifest}
     for metadata_path in protected_metadata:

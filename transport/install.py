@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -110,14 +111,30 @@ def check_resources(root: Path = Path("/")) -> tuple[int, int]:
 def check_dependencies(*, use_letsencrypt: bool = True) -> list[str]:
     required = {"python3": "python3", "systemctl": "systemd", "ss": "iproute2",
                 "groupadd": "passwd", "useradd": "passwd",
-                "getent": "libc-bin", "apt-get": "apt"}
+                "getent": "libc-bin", "apt-get": "apt", "dpkg-query": "dpkg"}
     if use_letsencrypt:
         required["certbot"] = "certbot"
-    missing = [pkg for exe, pkg in required.items() if shutil.which(exe) is None]
+    available = {exe: shutil.which(exe) for exe in required}
+    missing = [pkg for exe, pkg in required.items() if available[exe] is None]
     if shutil.which("python3") is not None:
-        import importlib.util
-        if importlib.util.find_spec("venv") is None:
-            missing.append("python3-venv")
+        versioned_venv_package = f"python{sys.version_info.major}.{sys.version_info.minor}-venv"
+        venv_package = (versioned_venv_package if sys.version_info[:2] in {(3, 11), (3, 12), (3, 13)}
+                        else "python3-venv")
+        if available["dpkg-query"] is None:
+            missing.append(venv_package)
+        else:
+            package_state = subprocess.run(
+                ["dpkg-query", "-W", "-f=${db:Status-Status}", venv_package],
+                check=False, capture_output=True, text=True)
+            if (package_state.returncode != 0 and venv_package != "python3-venv"
+                    and sys.version_info[:2] not in {(3, 11), (3, 12), (3, 13)}):
+                package_state = subprocess.run(
+                    ["dpkg-query", "-W", "-f=${db:Status-Status}", "python3-venv"],
+                    check=False, capture_output=True, text=True)
+                if package_state.returncode == 0 and package_state.stdout.strip() == "installed":
+                    venv_package = "python3-venv"
+            if package_state.returncode != 0 or package_state.stdout.strip() != "installed":
+                missing.append(venv_package)
         if importlib.util.find_spec("pip") is None:
             missing.append("python3-pip")
     return list(dict.fromkeys(missing))
@@ -177,20 +194,47 @@ def owner(path: Path, user: str, group: str, mode: int, recursive=False) -> None
 def write_ownership_manifest(layout: Layout, release: Path, *, expected_uid: int = 0,
                               expected_gid: int = 0) -> None:
     import stat
+    from transport.operations import validate_venv_symlink
+
     releases = []
     if layout.releases.exists():
         for item in sorted(layout.releases.iterdir()):
             if item.is_symlink() or not item.is_dir():
                 continue
+            item_info = item.lstat()
+            if item_info.st_uid != expected_uid:
+                raise RuntimeError(f"unowned managed release blocks inventory: {item}")
+            device = item_info.st_dev
             files = {}
             for base, directories, names in os.walk(item, followlinks=False):
-                directories[:] = [name for name in directories if not (Path(base) / name).is_symlink()]
+                base_path = Path(base)
+                base_info = base_path.lstat()
+                if (not stat.S_ISDIR(base_info.st_mode) or base_info.st_uid != expected_uid
+                        or base_info.st_dev != device):
+                    raise RuntimeError(f"unsafe managed release directory blocks inventory: {base_path}")
+                for name in list(directories):
+                    path = base_path / name
+                    info = path.lstat()
+                    if stat.S_ISLNK(info.st_mode):
+                        target = validate_venv_symlink(path, item / "venv", expected_uid=expected_uid,
+                                                       expected_device=device)
+                        files[str(path.relative_to(item))] = {"symlink": target}
+                        directories.remove(name)
+                    elif (not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid
+                          or info.st_dev != device):
+                        raise RuntimeError(f"unsafe managed release directory blocks inventory: {path}")
                 for name in names:
-                    path = Path(base) / name
-                    if path.is_symlink() or not path.is_file():
+                    path = base_path / name
+                    info = path.lstat()
+                    if stat.S_ISLNK(info.st_mode):
+                        target = validate_venv_symlink(path, item / "venv", expected_uid=expected_uid,
+                                                       expected_device=device)
+                        files[str(path.relative_to(item))] = {"symlink": target}
                         continue
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid or info.st_dev != device:
+                        raise RuntimeError(f"unsafe managed release file blocks inventory: {path}")
                     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                    files[str(path.relative_to(item))] = {"sha256": digest, "mode": stat.S_IMODE(path.stat().st_mode)}
+                    files[str(path.relative_to(item))] = {"sha256": digest, "mode": stat.S_IMODE(info.st_mode)}
             releases.append({"path": str(item), "files": files})
     manifest = {
         "schema": 1,
@@ -210,6 +254,7 @@ def remove_owned_staging_tree(path: Path, *, expected_uid: int = 0,
                               expected_device: int | None = None) -> None:
     """Remove only a fully verified installer staging tree."""
     import stat
+    from transport.operations import validate_venv_symlink
 
     root = path.lstat()
     device = root.st_dev if expected_device is None else expected_device
@@ -219,10 +264,36 @@ def remove_owned_staging_tree(path: Path, *, expected_uid: int = 0,
         for name in directories + files:
             item = Path(base) / name
             info = item.lstat()
-            if (not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
-                    or info.st_uid != expected_uid or info.st_dev != device):
+            if info.st_uid != expected_uid or info.st_dev != device:
+                raise RuntimeError(f"unsafe installer staging entry: {item}")
+            if stat.S_ISLNK(info.st_mode):
+                try:
+                    validate_venv_symlink(item, expected_uid=expected_uid,
+                                          expected_device=device, require_target=False)
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(f"unsafe installer staging entry: {item}") from exc
+                directories[:] = [directory for directory in directories if directory != name]
+            elif not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                 raise RuntimeError(f"unsafe installer staging entry: {item}")
     shutil.rmtree(path)
+
+
+def recover_abandoned_install_staging(releases: Path, *, expected_uid: int = 0,
+                                      expected_device: int | None = None) -> None:
+    """Remove only verified, same-filesystem staging trees left by an interrupted install."""
+    import stat
+
+    releases = Path(releases)
+    info = releases.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
+        raise RuntimeError(f"unsafe managed releases directory: {releases}")
+    device = info.st_dev if expected_device is None else expected_device
+    if device != info.st_dev:
+        raise RuntimeError(f"unsafe managed releases filesystem: {releases}")
+    for abandoned in releases.glob(".installing-*"):
+        if abandoned.is_symlink() or not abandoned.is_dir() or abandoned.lstat().st_uid != expected_uid:
+            raise RuntimeError(f"unsafe abandoned install staging path: {abandoned}")
+        remove_owned_staging_tree(abandoned, expected_uid=expected_uid, expected_device=device)
 
 
 def import_certificate(cert: Path, key: Path, host: str, cert_dir: Path) -> tuple[Path, Path]:
@@ -387,19 +458,10 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
         raise RuntimeError("managed releases directory must be a root-owned regular directory")
     os.chmod(layout.releases, 0o750)
     os.chown(layout.releases, 0, service_group.gr_gid)
-    # Recover abandoned installer staging trees only after proving the whole
-    # tree is root-owned, regular and on the releases filesystem.
-    for abandoned in layout.releases.glob(".installing-*"):
-        if abandoned.is_symlink() or not abandoned.is_dir() or abandoned.stat().st_uid != 0:
-            raise RuntimeError(f"unsafe abandoned install staging path: {abandoned}")
-        device = abandoned.stat().st_dev
-        for base, directories, files in os.walk(abandoned, followlinks=False):
-            for name in directories + files:
-                entry = Path(base) / name
-                info = entry.lstat()
-                if entry.is_symlink() or info.st_dev != device or info.st_uid != 0:
-                    raise RuntimeError(f"unsafe abandoned install staging entry: {entry}")
-        remove_owned_staging_tree(abandoned, expected_uid=0, expected_device=device)
+    # Recovery and exception cleanup share the same ownership, filesystem and
+    # Python-generated-symlink validation.
+    recover_abandoned_install_staging(layout.releases, expected_uid=0,
+                                      expected_device=releases_info.st_dev)
     if layout.release.is_symlink():
         active_release = layout.release.resolve()
         if active_release.parent != layout.releases.resolve():

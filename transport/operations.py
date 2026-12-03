@@ -412,6 +412,78 @@ def copy_tree_checked(source: Path, destination: Path) -> None:
             os.chmod(target, stat.S_IMODE(src.stat().st_mode) & 0o750 or 0o640)
 
 
+def validate_venv_symlink(path: Path, venv_root: Path | None = None, *, expected_uid: int,
+                          expected_device: int, require_target: bool = True) -> str:
+    """Validate the narrowly defined symlinks emitted by supported Linux venvs.
+
+    The link itself must be owned on the managed filesystem. Only lib64 -> lib
+    and Python interpreter aliases in venv/bin are accepted; links are never
+    traversed during cleanup or ownership changes.
+    """
+    import stat
+
+    path = Path(path)
+    if venv_root is None:
+        if path.parent.name == "bin" and path.parent.parent.name == "venv":
+            venv_root = path.parent.parent
+        elif path.parent.name == "venv":
+            venv_root = path.parent
+        else:
+            raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    venv_root = Path(venv_root)
+    info = path.lstat()
+    if not stat.S_ISLNK(info.st_mode) or info.st_uid != expected_uid or info.st_dev != expected_device:
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    root_info = venv_root.lstat()
+    if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != expected_uid
+            or root_info.st_dev != expected_device):
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    relative = path.relative_to(venv_root)
+    target = os.readlink(path)
+    if relative == Path("lib64"):
+        if target != "lib":
+            raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+        library = venv_root / "lib"
+        try:
+            library_info = library.lstat()
+        except FileNotFoundError:
+            if require_target:
+                raise ValueError(f"unsafe managed virtual environment symlink: {path}") from None
+            return target
+        if (not stat.S_ISDIR(library_info.st_mode) or library_info.st_uid != expected_uid
+                or library_info.st_dev != expected_device):
+            raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+        return target
+
+    if relative.parent != Path("bin") or not re.fullmatch(r"python(?:3(?:\.\d+)?)?", relative.name):
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    if not (re.fullmatch(r"python(?:3(?:\.1[123])?)?", target)
+            or re.fullmatch(r"/usr/bin/python3(?:\.1[123])?", target)):
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    try:
+        resolved = path.resolve(strict=True)
+        resolved_info = resolved.stat()
+    except FileNotFoundError as exc:
+        if not require_target:
+            return target
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}") from exc
+    except OSError as exc:
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}") from exc
+    internal_bin = (venv_root / "bin").resolve(strict=True)
+    if resolved.parent == internal_bin:
+        if not re.fullmatch(r"python(?:3(?:\.\d+)?)?", resolved.name):
+            raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    elif (resolved.parent != Path("/usr/bin")
+          or not re.fullmatch(r"python3\.1[123]", resolved.name)):
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    expected_target_uid = 0 if resolved.parent == Path("/usr/bin") else expected_uid
+    expected_target_device = expected_device if resolved.parent == internal_bin else resolved_info.st_dev
+    if (not stat.S_ISREG(resolved_info.st_mode) or resolved_info.st_uid != expected_target_uid
+            or resolved_info.st_dev != expected_target_device or not os.access(resolved, os.X_OK)):
+        raise ValueError(f"unsafe managed virtual environment symlink: {path}")
+    return target
+
+
 def check_owned_path(path: Path, expected_parent: Path) -> None:
     resolved_parent = path.parent.resolve()
     expected = expected_parent.resolve()

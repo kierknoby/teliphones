@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import tarfile
 import unittest
@@ -154,7 +155,7 @@ class InstallTests(unittest.TestCase):
     def test_debian_and_ubuntu_runtime_package_names_cover_installer_tools(self):
         from transport.install import check_dependencies
         available = {"python3", "python3-venv", "python3-pip", "systemctl", "ss",
-                     "groupadd", "useradd", "getent", "apt-get", "certbot"}
+                     "groupadd", "useradd", "getent", "apt-get", "dpkg-query", "certbot"}
         with patch("transport.install.shutil.which",
                    side_effect=lambda executable: "/usr/bin/" + executable
                    if executable in available else None):
@@ -162,7 +163,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(check_dependencies(use_letsencrypt=False), [])
         missing = {"systemctl": "systemd", "ss": "iproute2", "groupadd": "passwd",
                    "useradd": "passwd", "getent": "libc-bin", "apt-get": "apt",
-                   "certbot": "certbot"}
+                   "dpkg-query": "dpkg", "certbot": "certbot"}
         for executable, package in missing.items():
             with self.subTest(executable=executable):
                 with patch("transport.install.shutil.which",
@@ -170,6 +171,59 @@ class InstallTests(unittest.TestCase):
                            None if name == missing_exe else "/usr/bin/" + name):
                     result = check_dependencies()
                     self.assertIn(package, result)
+
+        # A Python venv module can exist without the distribution package that
+        # supplies ensurepip. Only dpkg's fully installed status is sufficient.
+        for state, returncode in (("config-files", 0), ("unpacked", 0), ("half-configured", 0), ("", 1)):
+            with self.subTest(venv_package_state=state, returncode=returncode), \
+                    patch("transport.install.shutil.which", return_value="/usr/bin/fake"), \
+                    patch("transport.install.importlib.util.find_spec", return_value=object()), \
+                    patch("transport.install.subprocess.run", return_value=SimpleNamespace(
+                        returncode=returncode, stdout=state, stderr="")) as package_query:
+                result = check_dependencies(use_letsencrypt=False)
+                self.assertIn(f"python{sys.version_info.major}.{sys.version_info.minor}-venv", result)
+                package_query.assert_called_once_with(
+                    ["dpkg-query", "-W", "-f=${db:Status-Status}",
+                     f"python{sys.version_info.major}.{sys.version_info.minor}-venv"],
+                    check=False, capture_output=True, text=True)
+        with patch("transport.install.shutil.which", return_value="/usr/bin/fake"), \
+                patch("transport.install.importlib.util.find_spec", return_value=object()), \
+                patch("transport.install.subprocess.run", return_value=SimpleNamespace(
+                    returncode=0, stdout="installed", stderr="")):
+            self.assertNotIn(f"python{sys.version_info.major}.{sys.version_info.minor}-venv",
+                             check_dependencies(use_letsencrypt=False))
+
+        # An interpreter can differ from the host's default python3; query the
+        # resolved executable rather than the test runner's Python version.
+        versioned_queries = []
+        def package_query(command, **_):
+            versioned_queries.append(command[-1])
+            if command[-1] == "python3.12-venv":
+                return SimpleNamespace(returncode=0, stdout="installed", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        class VersionInfo(tuple):
+            major = 3
+            minor = 12
+        version_info = VersionInfo((3, 12, 0))
+        with patch("transport.install.sys.version_info", version_info), \
+                patch("transport.install.shutil.which", return_value="/usr/bin/fake"), \
+                patch("transport.install.importlib.util.find_spec", return_value=object()), \
+                patch("transport.install.subprocess.run", side_effect=package_query):
+            result = check_dependencies(use_letsencrypt=False)
+        self.assertIn("python3.12-venv", versioned_queries)
+        self.assertEqual(result, [])
+
+        # Debian's python3-venv is a valid fallback package name when the
+        # interpreter minor version is not one of the known distro baselines.
+        class UnknownVersionInfo(tuple):
+            major = 3
+            minor = 99
+        with patch("transport.install.sys.version_info", UnknownVersionInfo((3, 99, 0))), \
+            patch("transport.install.shutil.which", return_value="/usr/bin/fake"), \
+            patch("transport.install.importlib.util.find_spec", return_value=object()), \
+            patch("transport.install.subprocess.run", return_value=SimpleNamespace(
+                returncode=1, stdout="", stderr="")):
+            self.assertIn("python3-venv", check_dependencies(use_letsencrypt=False))
 
     def test_hardened_systemd_unit_has_portable_account_and_filesystem_controls(self):
         from transport.install import UNIT
@@ -328,6 +382,187 @@ class InstallTests(unittest.TestCase):
                  patch("transport.install.os.chown") as chown:
                 owner(root, "root", "svc", 0o640, recursive=True)
             self.assertFalse(any(Path(call.args[0]) == link for call in chown.call_args_list))
+
+    def test_real_python_venv_generated_links_are_cleaned_and_inventory_verified(self):
+        import shutil
+        import subprocess
+
+        from transport.admin import load_ownership_manifest, verified_tree_targets
+        from transport.install import (recover_abandoned_install_staging,
+                                       remove_owned_staging_tree, write_ownership_manifest)
+        from transport.operations import validate_venv_symlink
+
+        if shutil.which("python3") is None:
+            self.skipTest("python3 is unavailable")
+        version = subprocess.run(["python3", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+        package_state = subprocess.run(
+            ["dpkg-query", "-W", "-f=${db:Status-Status}", f"python{version}-venv"],
+            check=False, capture_output=True, text=True)
+        if package_state.returncode != 0 or package_state.stdout.strip() != "installed":
+            self.skipTest("host's Python venv package is unavailable; mocked package-state tests cover detection")
+        with tempfile.TemporaryDirectory() as temp:
+            releases = Path(temp) / "releases"
+            releases.mkdir()
+            staging = releases / ".installing-interrupted"
+            (staging / "transport").mkdir(parents=True)
+            venv = staging / "venv"
+            subprocess.run(["python3", "-m", "venv", "--copies", str(venv)], check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            links = [path for path in venv.rglob("*") if path.is_symlink()]
+            self.assertTrue(links, "Python should generate at least lib64 -> lib on supported Linux hosts")
+            for link in links:
+                validate_venv_symlink(link, expected_uid=os.geteuid(),
+                                      expected_device=staging.stat().st_dev)
+            recovery_releases = Path(temp) / "recovery-releases"
+            recovery_releases.mkdir()
+            recovered = recovery_releases / ".installing-interrupted"
+            subprocess.run(["python3", "-m", "venv", "--copies", str(recovered / "venv")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            recover_abandoned_install_staging(recovery_releases, expected_uid=os.geteuid())
+            self.assertFalse(recovered.exists())
+            remove_owned_staging_tree(staging, expected_uid=os.geteuid())
+            self.assertFalse(staging.exists())
+
+            release = releases / "release-generated"
+            (release / "transport").mkdir(parents=True)
+            subprocess.run(["python3", "-m", "venv", "--copies", str(release / "venv")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            layout = Layout(Path(temp) / "layout")
+            layout.releases.mkdir(parents=True)
+            installed_release = layout.releases / "release-generated"
+            shutil.copytree(release, installed_release, symlinks=True)
+            (installed_release / "transport" / "server.py").write_text("# installed source")
+            write_ownership_manifest(layout, installed_release, expected_uid=os.geteuid(),
+                                     expected_gid=os.getegid())
+            self.assertEqual(load_ownership_manifest(layout, expected_uid=os.geteuid())["release"],
+                             str(installed_release))
+            target_set = set(verified_tree_targets(layout.releases, expected_uid=os.geteuid()))
+            self.assertTrue(all(link in target_set for link in installed_release.rglob("*")
+                                if link.is_symlink()))
+            uninstall_targets = set(verified_tree_targets(installed_release, expected_uid=os.geteuid()))
+            self.assertTrue(all(link in uninstall_targets for link in installed_release.rglob("*")
+                                if link.is_symlink()))
+
+            layout.release.parent.mkdir(parents=True, exist_ok=True)
+            layout.release.symlink_to(installed_release)
+            self.assertEqual(load_ownership_manifest(layout, expected_uid=os.geteuid())["release"],
+                             str(installed_release))
+            from transport.admin import cmd_uninstall, installed_source
+            manifest = layout.ownership_manifest
+            manifest.chmod(0o600)
+            self.assertEqual(installed_source(layout), installed_release.resolve())
+            if os.geteuid() == 0:
+                args = SimpleNamespace(purge_data=False, dry_run=True, confirm=None)
+                with patch("transport.admin.require_root"), patch("builtins.print"):
+                    self.assertEqual(cmd_uninstall(args, layout), 0)
+                self.assertTrue(installed_release.exists(), "uninstall dry-run must preserve the generated venv")
+
+            layout_with_default_venv = Layout(Path(temp) / "layout-default")
+            layout_with_default_venv.releases.mkdir(parents=True)
+            default_release = layout_with_default_venv.releases / "release-default"
+            (default_release / "transport").mkdir(parents=True)
+            subprocess.run(["python3", "-m", "venv", str(default_release / "venv")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            write_ownership_manifest(layout_with_default_venv, default_release,
+                                     expected_uid=os.geteuid(), expected_gid=os.getegid())
+            self.assertEqual(load_ownership_manifest(layout_with_default_venv,
+                                                     expected_uid=os.geteuid())["release"],
+                             str(default_release))
+
+    def test_venv_symlink_validation_rejects_malicious_and_unexpected_links(self):
+        from transport.operations import validate_venv_symlink
+
+        with tempfile.TemporaryDirectory() as temp:
+            release = Path(temp) / "release"
+            venv = release / "venv"
+            (venv / "bin").mkdir(parents=True)
+            (venv / "lib").mkdir()
+            (venv / "bin" / "python3.13").write_bytes(b"python")
+            (venv / "bin" / "python3.13").chmod(0o755)
+            (venv / "bin" / "python3").symlink_to("python3.13")
+            (venv / "lib64").symlink_to("lib")
+            validate_venv_symlink(venv / "lib64", expected_uid=os.geteuid(),
+                                  expected_device=release.stat().st_dev)
+            validate_venv_symlink(venv / "bin" / "python3", expected_uid=os.geteuid(),
+                                  expected_device=release.stat().st_dev)
+
+            outside = Path(temp) / "outside"
+            outside.mkdir()
+            malicious = venv / "bin" / "python"
+            malicious.symlink_to(outside / "payload")
+            with self.assertRaisesRegex(ValueError, "unsafe managed virtual environment symlink"):
+                validate_venv_symlink(malicious, expected_uid=os.geteuid(),
+                                      expected_device=release.stat().st_dev)
+            malicious.unlink()
+            unrelated = venv / "unexpected-link"
+            unrelated.symlink_to("lib")
+            with self.assertRaisesRegex(ValueError, "unsafe managed virtual environment symlink"):
+                validate_venv_symlink(unrelated, expected_uid=os.geteuid(),
+                                      expected_device=release.stat().st_dev)
+            (venv / "lib64").unlink()
+            (venv / "lib64").symlink_to("../outside")
+            with self.assertRaisesRegex(ValueError, "unsafe managed virtual environment symlink"):
+                validate_venv_symlink(venv / "lib64", expected_uid=os.geteuid(),
+                                      expected_device=release.stat().st_dev)
+
+    def test_interrupted_venv_recovery_rejects_malicious_link_without_deleting_target(self):
+        from transport.install import recover_abandoned_install_staging
+
+        with tempfile.TemporaryDirectory() as temp:
+            releases = Path(temp) / "releases"
+            staging = releases / ".installing-interrupted"
+            (staging / "venv").mkdir(parents=True)
+            outside = Path(temp) / "preserve-me"
+            outside.write_text("unrelated")
+            (staging / "venv" / "lib64").symlink_to(outside)
+            with self.assertRaisesRegex(RuntimeError, "unsafe installer staging entry"):
+                recover_abandoned_install_staging(releases, expected_uid=os.geteuid())
+            self.assertTrue(outside.exists())
+            self.assertTrue(staging.exists())
+
+    def test_interrupted_venv_creation_with_dangling_python_links_is_recovered(self):
+        from transport.install import recover_abandoned_install_staging
+
+        with tempfile.TemporaryDirectory() as temp:
+            releases = Path(temp) / "releases"
+            staging = releases / ".installing-interrupted"
+            venv = staging / "venv"
+            (venv / "bin").mkdir(parents=True)
+            (venv / "lib").mkdir()
+            (venv / "lib64").symlink_to("lib")
+            (venv / "bin" / "python3").symlink_to("python3.12")
+            (venv / "bin" / "python").symlink_to("python3")
+            recover_abandoned_install_staging(releases, expected_uid=os.geteuid())
+            self.assertFalse(staging.exists())
+
+    def test_staging_cleanup_rejects_traversal_and_unexpected_objects(self):
+        from transport.install import remove_owned_staging_tree
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, create in (
+                ("device", lambda staging, outside: (staging / "venv").mkdir()
+                 or (staging / "venv" / "lib64").symlink_to(outside)),
+                ("socket", lambda staging, outside: self._create_unix_socket(staging / "socket")),
+            ):
+                with self.subTest(entry=name):
+                    staging = root / (".installing-" + name)
+                    staging.mkdir()
+                    outside = root / "outside"
+                    outside.write_text("preserve")
+                    create(staging, outside)
+                    with self.assertRaisesRegex(RuntimeError, "unsafe installer staging entry"):
+                        remove_owned_staging_tree(staging, expected_uid=os.geteuid())
+                    self.assertTrue(outside.exists())
+                    self.assertTrue(staging.exists())
+
+    @staticmethod
+    def _create_unix_socket(path):
+        import socket
+        handle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        handle.bind(str(path))
+        handle.close()
 
     def test_staging_cleanup_refuses_symlink_without_deleting_target(self):
         from transport.install import remove_owned_staging_tree
