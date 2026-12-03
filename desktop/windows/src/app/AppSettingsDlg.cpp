@@ -758,12 +758,14 @@ void CAppSettingsDlg::OnCancel() {
 
 void CAppSettingsDlg::ShowStep() {
     bool welcome = mode_ == Mode::Welcome;
-    for (int id : {IDC_APPS_GROUP, IDC_APPS_HEADING, IDC_APPS_INTRO, IDC_APPS_BROWSER_LABEL, IDC_APPS_TERMINAL_LABEL, IDC_APPS_BROWSER,
+    for (int id : {IDC_APPS_GROUP, IDC_APPS_BROWSER_LABEL, IDC_APPS_TERMINAL_LABEL, IDC_APPS_BROWSER,
                    IDC_APPS_TERMINAL, IDC_APPS_LOCATE_BROWSER, IDC_APPS_LOCATE_TERMINAL, IDC_APPS_MANAGED_SSH_LABEL,
                    IDC_APPS_MANAGED_SSH, IDC_APPS_STATUS, IDC_APPS_NOTE,
                    IDC_APPEARANCE_LABEL, IDC_APPEARANCE}) {
         GetDlgItem(id)->ShowWindow(!welcome || step_ == 1 ? SW_SHOW : SW_HIDE);
     }
+    GetDlgItem(IDC_APPS_HEADING)->ShowWindow(SW_SHOW);
+    GetDlgItem(IDC_APPS_INTRO)->ShowWindow(SW_SHOW);
     managedSshTerminal_.EnableWindow(!welcome || step_ == 1);
     for (int id : {IDC_CONNECT_GROUP, IDC_CONNECT_STATUS, IDC_CONNECT_CHECK, IDC_CONNECT_INSTALL, IDC_CONNECT_NOT_NOW}) {
         GetDlgItem(id)->ShowWindow(!welcome || step_ == 2 ? SW_SHOW : SW_HIDE);

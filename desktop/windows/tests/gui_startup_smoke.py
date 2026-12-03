@@ -49,7 +49,7 @@ WIZARD_STEPS = (("Step 1: Applications", "Save & Next"),
 WIZARD_STEP_CONTROLS = {
     WIZARD_STEPS[0][0]: (IDC_APPS_GROUP, (IDC_APPS_BROWSER,)),
     WIZARD_STEPS[1][0]: (IDC_CONNECT_GROUP, (IDC_CONNECT_STATUS,)),
-    WIZARD_STEPS[2][0]: (IDC_CONNECT_GROUP, (IDC_SETUP_PBX, IDC_SETUP_SUPPORT)),
+    WIZARD_STEPS[2][0]: (None, (IDC_SETUP_PBX, IDC_SETUP_SUPPORT)),
 }
 SMTO_BLOCK = 0x0001
 SMTO_ABORTIFHUNG = 0x0002
@@ -492,7 +492,8 @@ def complete_first_run(launch, timeout, preferences_file):
                      windows.control_text(wizard, IDOK),
                      windows.user32.IsWindowVisible(windows.control(viewport, IDC_APPS_INTRO)))
             section, controls = WIZARD_STEP_CONTROLS[heading]
-            controls_visible = windows.user32.IsWindowVisible(windows.control(viewport, section)) and all(
+            section_visible = section is None or windows.user32.IsWindowVisible(windows.control(viewport, section))
+            controls_visible = section_visible and all(
                 windows.user32.IsWindowVisible(windows.control(viewport, control)) for control in controls)
             if state[:2] == (heading, action) and state[2] and controls_visible:
                 return True

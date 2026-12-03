@@ -52,7 +52,10 @@ public:
     }
     BOOL SetDlgItemText(int id, LPCTSTR text) {
         CWnd* control = GetDlgItem(id);
-        return control ? control->SetWindowText(text) : FALSE;
+        if (control) {
+            return control->SetWindowText(text);
+        }
+        return FALSE;
     }
     void OnVScroll(UINT code, UINT position, CScrollBar* bar);
     bool NavigateTab(bool reverse);

@@ -333,6 +333,9 @@ void RunSettingsDialogTests(CWnd* parent) {
     welcomeAction->GetWindowText(secondAction);
     checkSettings(secondHeading == L"Step 2: Secure connectivity" && secondAction == L"Continue",
                   "Save & Next stores preferences and advances the wizard to secure connectivity");
+    checkSettings(welcome.GetDlgItem(IDC_APPS_HEADING)->IsWindowVisible() &&
+                  welcome.GetDlgItem(IDC_APPS_INTRO)->IsWindowVisible(),
+                  "Step 2 keeps its page heading and explanatory text visible");
     checkSettings(welcome.GetDlgItem(IDC_CONNECT_GROUP)->IsWindowVisible() &&
                   !welcome.GetDlgItem(IDC_APPS_GROUP)->IsWindowVisible(),
                   "Step 2 switches visible page controls without closing the wizard");
@@ -341,9 +344,11 @@ void RunSettingsDialogTests(CWnd* parent) {
     CString thirdStep;
     welcome.GetDlgItem(IDC_APPS_HEADING)->GetWindowText(thirdStep);
     checkSettings(thirdStep == L"Step 3: Get started" &&
+                  welcome.GetDlgItem(IDC_APPS_HEADING)->IsWindowVisible() &&
+                  welcome.GetDlgItem(IDC_APPS_INTRO)->IsWindowVisible() &&
                   welcome.GetDlgItem(IDC_SETUP_PBX)->IsWindowVisible() &&
                   welcome.GetDlgItem(IDC_SETUP_SUPPORT)->IsWindowVisible(),
-                  "Not Now advances to the final wizard page without triggering setup actions");
+                  "Not Now advances to a visible final wizard page without triggering setup actions");
     welcome.DestroyWindow();
 
     const CRect originalWindow = window;
