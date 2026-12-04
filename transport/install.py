@@ -296,8 +296,24 @@ def recover_abandoned_install_staging(releases: Path, *, expected_uid: int = 0,
         remove_owned_staging_tree(abandoned, expected_uid=expected_uid, expected_device=device)
 
 
-def import_certificate(cert: Path, key: Path, host: str, cert_dir: Path) -> tuple[Path, Path]:
-    from transport.server import Config, load_config, tls_context
+def validate_application_certificate(python: Path, app_root: Path, cert: Path, key: Path,
+                                     host: str, *, command=run) -> None:
+    env = os.environ | {"PYTHONPATH": str(app_root)}
+    command([str(python), "-B", "-m", "transport.admin_validate",
+             "--certificate", str(cert), "--private-key", str(key),
+             "--hostname", host], check=True, env=env)
+
+
+def validate_application_config(python: Path, app_root: Path, config: Path, *,
+                                command=run) -> None:
+    env = os.environ | {"PYTHONPATH": str(app_root)}
+    command([str(python), "-B", "-m", "transport.admin_validate",
+             str(config)], check=True, env=env)
+
+
+def import_certificate(cert: Path, key: Path, host: str, cert_dir: Path, *,
+                       application_python: Path, application_root: Path,
+                       command=run) -> tuple[Path, Path]:
     cert_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
     target_cert, target_key = cert_dir / "fullchain.pem", cert_dir / "privkey.pem"
     if target_cert.exists() or target_key.exists():
@@ -308,8 +324,8 @@ def import_certificate(cert: Path, key: Path, host: str, cert_dir: Path) -> tupl
         stage_cert, stage_key = Path(temporary) / "fullchain.pem", Path(temporary) / "privkey.pem"
         atomic_write(stage_cert, cert.read_bytes(), 0o640)
         atomic_write(stage_key, key.read_bytes(), 0o640)
-        cfg = Config("install-check", {}, tls_cert=str(stage_cert), tls_key=str(stage_key), public_hostname=host)
-        tls_context(cfg)
+        validate_application_certificate(application_python, application_root,
+                         stage_cert, stage_key, host, command=command)
         os.replace(stage_cert, target_cert)
         os.replace(stage_key, target_key)
     os.chmod(target_cert, 0o640); os.chmod(target_key, 0o640)
@@ -318,10 +334,12 @@ def import_certificate(cert: Path, key: Path, host: str, cert_dir: Path) -> tupl
 
 def provision_letsencrypt_certificate(host: str, cert_dir: Path, *,
                                       command=run,
+                                      validation_command=run,
                                       config_root: Path = Path("/etc/letsencrypt"),
-                                      email: str | None = None) -> tuple[Path, Path]:
+                                      email: str | None = None,
+                                      application_python: Path,
+                                      application_root: Path) -> tuple[Path, Path]:
     """Issue, validate and atomically install the initial Let's Encrypt identity."""
-    from transport.server import Config, tls_context
 
     host = validate_hostname(host)
     config_root = config_root.resolve()
@@ -363,8 +381,8 @@ def provision_letsencrypt_certificate(host: str, cert_dir: Path, *,
         stage_cert, stage_key = Path(temporary) / "fullchain.pem", Path(temporary) / "privkey.pem"
         atomic_write(stage_cert, source_cert.read_bytes(), 0o640)
         atomic_write(stage_key, source_key.read_bytes(), 0o640)
-        tls_context(Config("install-check", {}, tls_cert=str(stage_cert),
-                          tls_key=str(stage_key), public_hostname=host))
+        validate_application_certificate(application_python, application_root,
+                         stage_cert, stage_key, host, command=validation_command)
         os.replace(stage_cert, target_cert)
         try:
             os.replace(stage_key, target_key)
@@ -488,14 +506,16 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
     if release.exists():
         if active_release is None:
             if not (release / "transport" / "server.py").is_file() or not (release / "venv" / "bin" / "python").is_file():
-                raise RuntimeError(f"incomplete inactive release found: {release}; inspect and recover manually")
-        print("Existing valid release detected; preserving source, virtual environment and all state.")
-    else:
-        staging = layout.releases / (".installing-" + os.urandom(8).hex())
-        staging.mkdir(parents=True, mode=0o750)
+                remove_owned_staging_tree(release, expected_uid=0,
+                                          expected_device=layout.releases.stat().st_dev)
+            else:
+                print("Existing valid release detected; preserving source, virtual environment and all state.")
+        else:
+            print("Existing valid release detected; preserving source, virtual environment and all state.")
+    if not release.exists():
+        release.mkdir(parents=True, mode=0o750)
         try:
-            copy_tree_checked(source, staging / "transport")
-            release = staging
+            copy_tree_checked(source, release / "transport")
             venv = release / "venv"
             command(["python3", "-m", "venv", "--copies", str(venv)], check=True)
             command([str(venv / "bin/pip"), "install", "--require-hashes", "-r", str(release / "transport/requirements.lock")], check=True)
@@ -509,23 +529,20 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
                         continue
                     if path.name.startswith("python") or path.parent.name == "bin":
                         os.chmod(path, 0o750 if os.access(path, os.X_OK) else 0o640)
-            final_release = layout.releases / f"source-{version}-{source_digest}"
-            if final_release.exists():
-                raise RuntimeError("release appeared during install; refusing to overwrite it")
-            os.replace(staging, final_release)
-            release = final_release
-            venv = release / "venv"
+            # Create the environment at its permanent release path. Venv
+            # scripts embed absolute interpreter paths and are not relocatable.
             created_release = True
         except Exception:
-            if staging.exists():
-                remove_owned_staging_tree(staging, expected_uid=0,
+            if release.exists():
+                remove_owned_staging_tree(release, expected_uid=0,
                                           expected_device=layout.releases.stat().st_dev)
             raise
     if not existing_install_config and use_letsencrypt:
         try:
             provision_letsencrypt_certificate(
                 host, layout.cert_dir, command=command,
-                config_root=layout.path("/etc/letsencrypt"), email=email)
+                config_root=layout.path("/etc/letsencrypt"), email=email,
+                application_python=venv / "bin/python", application_root=release)
             command(["chown", "root:teliphones-rendezvous", str(layout.cert_dir),
                      str(layout.cert_dir / "fullchain.pem"),
                      str(layout.cert_dir / "privkey.pem")], check=True)
@@ -544,7 +561,9 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
                                           expected_device=layout.releases.stat().st_dev)
             raise
     elif not existing_install_config and not use_letsencrypt:
-        import_certificate(cert, key, host, layout.cert_dir)
+        import_certificate(cert, key, host, layout.cert_dir,
+                   application_python=venv / "bin/python",
+                   application_root=release, command=command)
         command(["chown", "root:teliphones-rendezvous", str(layout.cert_dir)], check=True)
         command(["chmod", "0750", str(layout.cert_dir)], check=True)
         command(["chown", "root:teliphones-rendezvous", str(layout.cert_dir / "fullchain.pem"), str(layout.cert_dir / "privkey.pem")], check=True)
@@ -558,7 +577,6 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
             if not identity_file.is_file():
                 raise ValueError(f"unsafe TLS identity path: {identity_file}")
             os.chmod(identity_file, 0o640)
-    from transport.server import Config, load_config, tls_context
     current_config_for_tls = json.loads(layout.config.read_text()) if layout.config.exists() else {}
     cert_path = current_config_for_tls.get("tls_cert", str(layout.cert_dir / "fullchain.pem"))
     key_path = current_config_for_tls.get("tls_key", str(layout.cert_dir / "privkey.pem"))
@@ -566,12 +584,12 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
         if identity_path.is_symlink() or (identity_path.exists() and not identity_path.is_file()):
             raise ValueError(f"unsafe TLS identity path: {identity_path}")
     if layout.config.exists():
-        persisted = load_config(layout.config)
-        if persisted.tls_cert != str(cert_path) or persisted.tls_key != str(key_path):
-            raise RuntimeError("existing config TLS paths changed during install validation")
-        tls_context(persisted)
+        validate_application_config(venv / "bin/python", release, layout.config,
+                                   command=command)
     else:
-        tls_context(Config("install-check", {}, tls_cert=cert_path, tls_key=key_path, public_hostname=host))
+        validate_application_certificate(venv / "bin/python", release,
+                                         Path(cert_path), Path(key_path), host,
+                                         command=command)
     config = layout.config
     if config.is_symlink():
         raise ValueError("existing config is not a regular file")
@@ -624,7 +642,8 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
             os.chown(config, 0, grp.getgrnam("teliphones-rendezvous").gr_gid)
     # Validate complete effective config before changing the unit or activation state.
     try:
-        load_config(config)
+        validate_application_config(venv / "bin/python", release, config,
+                        command=command)
     except Exception:
         if original_config_bytes is None:
             config.unlink(missing_ok=True)
@@ -770,7 +789,7 @@ def install(*, source: Path, layout: Layout, hostname: str, tcp_port: int,
         raise RuntimeError("post-install HTTPS health check failed; previous release restored or incomplete install disabled")
     command([str(release / "venv/bin/python"), "-B", "-m", "transport.server",
              "--config", str(layout.config), "--check-config"], check=True,
-            env=os.environ | {"PYTHONPATH": str(layout.current)})
+            env=os.environ | {"PYTHONPATH": str(release)})
     print("Installation complete. Verify: systemctl --no-pager status teliphones-rendezvous")
     print("Enroll PBXs with: sudo teliphones-rendezvous enrol issue <pbx-id>")
     print(f"Public endpoint: {host}, TCP {tcp_port}/TLS and UDP {udp_port} discovery.")

@@ -8,9 +8,8 @@ import os
 import grp
 from pathlib import Path
 import shutil
-import ssl
-import stat
 import subprocess
+import stat
 import sys
 import tarfile
 import tempfile
@@ -66,14 +65,16 @@ def restore_config_snapshot(path: Path, snapshot: tuple[bytes, int, int, int]) -
 
 
 def wait_config_generation(layout: Layout, expected: str, *, timeout: float = 5.0) -> bool:
-    from .server import config_generation, load_config
-    config = load_config(layout.config)
-    expected = expected or config_generation(config)
+    validation = run([str(layout.venv / "bin/python"), "-B", "-m",
+                      "transport.admin_validate", str(layout.config), "--generation"],
+                     capture=True, env=os.environ | {"PYTHONPATH": str(layout.release)})
+    details = json.loads(validation.stdout)
+    expected = expected or details["generation"]
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             request = urllib.request.Request(
-                f"https://{config.public_hostname}:{config.tcp_port}/healthz", method="GET")
+                f"https://{details['hostname']}:{details['tcp_port']}/healthz", method="GET")
             with urllib.request.urlopen(request, context=ssl.create_default_context(), timeout=1) as response:
                 payload = json.load(response)
             if payload.get("status") == "ok" and payload.get("generation") == expected:
@@ -91,17 +92,20 @@ def reload_and_confirm(layout: Layout, expected_generation: str) -> None:
 
 
 def commit_config_change(layout: Layout, config: dict, description: str) -> None:
-    from .server import config_generation, load_config
     previous = config_snapshot(layout.config)
     save_service_config(layout.config, config)
     try:
-        candidate = load_config(layout.config)
-        reload_and_confirm(layout, config_generation(candidate))
+        candidate = run([str(layout.venv / "bin/python"), "-B", "-m",
+                         "transport.admin_validate", str(layout.config), "--generation"],
+                        capture=True, env=os.environ | {"PYTHONPATH": str(layout.release)})
+        reload_and_confirm(layout, json.loads(candidate.stdout)["generation"])
     except Exception as failure:
         restore_config_snapshot(layout.config, previous)
         try:
-            old_config = load_config(layout.config)
-            reload_and_confirm(layout, config_generation(old_config))
+            old_config = run([str(layout.venv / "bin/python"), "-B", "-m",
+                              "transport.admin_validate", str(layout.config), "--generation"],
+                             capture=True, env=os.environ | {"PYTHONPATH": str(layout.release)})
+            reload_and_confirm(layout, json.loads(old_config.stdout)["generation"])
         except Exception as rollback_failure:
             raise RuntimeError(
                 f"{description} failed and rollback reload is unconfirmed; prior file was restored: {rollback_failure}"
@@ -299,10 +303,13 @@ def cmd_diagnostics(args, layout: Layout) -> int:
 
 def cmd_reload(args, layout: Layout) -> int:
     require_root()
-    from .server import config_generation, load_config
-    subprocess.run([str(layout.venv / "bin/python"), "-B", "-m", "transport.server",
-                    "--config", str(layout.config), "--check-config"], check=True)
-    reload_and_confirm(layout, config_generation(load_config(layout.config)))
+    run([str(layout.venv / "bin/python"), "-B", "-m", "transport.admin_validate",
+         str(layout.config), "--check-config"],
+        env=os.environ | {"PYTHONPATH": str(layout.release)})
+    details = run([str(layout.venv / "bin/python"), "-B", "-m",
+                   "transport.admin_validate", str(layout.config), "--generation"],
+                  capture=True, env=os.environ | {"PYTHONPATH": str(layout.release)})
+    reload_and_confirm(layout, json.loads(details.stdout)["generation"])
     print("Reload accepted by the daemon.")
     return 0
 
@@ -608,8 +615,10 @@ def cmd_upgrade(args, layout: Layout) -> int:
         atomic_symlink(release, layout.release)
         run(["systemctl", "restart", "teliphones-rendezvous.service"])
         try:
-            from .server import config_generation, load_config
-            expected = config_generation(load_config(layout.config))
+            expected = json.loads(run(
+                [str(venv / "bin/python"), "-B", "-m", "transport.admin_validate",
+                 str(layout.config), "--generation"], capture=True,
+                env=os.environ | {"PYTHONPATH": str(release)}).stdout)["generation"]
             if not wait_config_generation(layout, expected, timeout=12):
                 raise RuntimeError("new release did not become healthy with the expected config generation")
             from .install import write_ownership_manifest
@@ -619,8 +628,10 @@ def cmd_upgrade(args, layout: Layout) -> int:
             atomic_write(layout.ownership_manifest, prior_manifest, 0o600)
             os.chown(layout.ownership_manifest, 0, 0)
             run(["systemctl", "restart", "teliphones-rendezvous.service"], check=False)
-            from .server import config_generation, load_config
-            prior_generation = config_generation(load_config(layout.config))
+            prior_generation = json.loads(run(
+                [str(prior / "venv/bin/python"), "-B", "-m", "transport.admin_validate",
+                 str(layout.config), "--generation"], capture=True,
+                env=os.environ | {"PYTHONPATH": str(prior)}).stdout)["generation"]
             if not wait_config_generation(layout, prior_generation, timeout=12):
                 raise RuntimeError(f"upgrade failed and previous release did not recover; backup: {backup}")
             raise RuntimeError(f"upgrade health check failed; prior release restored; backup: {backup}")
@@ -634,8 +645,11 @@ def cmd_upgrade(args, layout: Layout) -> int:
                 os.chown(layout.ownership_manifest, 0, 0)
             run(["systemctl", "restart", "teliphones-rendezvous.service"], check=False)
             try:
-                from .server import config_generation, load_config
-                operational = wait_config_generation(layout, config_generation(load_config(layout.config)), timeout=12)
+                generation = json.loads(run(
+                    [str(prior / "venv/bin/python"), "-B", "-m", "transport.admin_validate",
+                     str(layout.config), "--generation"], capture=True,
+                    env=os.environ | {"PYTHONPATH": str(prior)}).stdout)["generation"]
+                operational = wait_config_generation(layout, generation, timeout=12)
             except Exception:
                 operational = False
             if not operational:
@@ -731,8 +745,6 @@ def cmd_restore(args, layout: Layout) -> int:
         if not staged_cert.is_file() or not staged_key.is_file():
             raise ValueError("backup does not contain a complete TLS identity")
         from .operations import filter_revoked_enrolments, load_json, merge_credential_ledgers
-        from .server import config_generation, validate_config_data
-
         staged_object = json.loads(staged_config.read_text(encoding="utf-8"))
         current_ledger = load_json(
             layout.credentials, {"schema": 1, "credentials": {}, "revoked": {}})
@@ -759,7 +771,15 @@ def cmd_restore(args, layout: Layout) -> int:
             if public_key not in merged_ledger.get("revoked", {}).get(pbx_id, []):
                 restored_config.setdefault("enrolled_pbxs", {})[pbx_id] = public_key
         restored_bytes = (json.dumps(restored_config, sort_keys=True, indent=2) + "\n").encode()
-        validate_config_data(restored_bytes, certificate=staged_cert, private_key=staged_key)
+        candidate_config = root / "restored-config.json"
+        candidate_config.write_bytes(restored_bytes)
+        candidate_config.chmod(0o600)
+        validation = run([str(layout.venv / "bin/python"), "-B", "-m",
+                  "transport.admin_validate", "--config-json", str(candidate_config),
+                  "--certificate", str(staged_cert), "--private-key", str(staged_key),
+                  "--json-generation"], capture=True,
+                 env=os.environ | {"PYTHONPATH": str(layout.release)})
+        restored_generation = json.loads(validation.stdout)["generation"]
 
         if layout.cert_dir.is_symlink():
             raise ValueError("refusing to restore over symlinked certificate directory")
@@ -804,9 +824,8 @@ def cmd_restore(args, layout: Layout) -> int:
                         raise ValueError("refusing to apply protected modes to a symlinked TLS identity")
                     os.chown(item, 0, gid)
                     os.chmod(item, 0o640)
-            restored_typed = validate_config_data(layout.config.read_bytes())
             run(["systemctl", "restart", "teliphones-rendezvous.service"])
-            if not wait_config_generation(layout, config_generation(restored_typed), timeout=12):
+            if not wait_config_generation(layout, restored_generation, timeout=12):
                 raise RuntimeError("daemon did not confirm restored configuration generation")
         except Exception:
             for target in (layout.config, layout.credentials,

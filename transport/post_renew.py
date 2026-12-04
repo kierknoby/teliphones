@@ -46,7 +46,8 @@ def restore_identity(backup: Path, destination: Path) -> None:
 
 
 def renew(layout: Layout, *, environ: dict[str, str] | None = None,
-          command=subprocess.run, health_probe=None, require_root: bool = True) -> int:
+          command=None, health_probe=None, require_root: bool = True) -> int:
+    command = subprocess.run if command is None else command
     environ = os.environ if environ is None else environ
     if require_root and os.geteuid() != 0:
         print("must run as root", file=sys.stderr); return 2
@@ -125,11 +126,8 @@ def _renew_locked(layout: Layout, environ: dict[str, str], command,
         shutil.copyfile(cert / "privkey.pem", stage / "privkey.pem")
         os.chmod(stage / "fullchain.pem", 0o640)
         os.chmod(stage / "privkey.pem", 0o640)
-        check = command([str(layout.venv / "bin/python"), "-B", "-m", "transport.admin_validate",
-                                str(config), str(stage / "fullchain.pem"), str(stage / "privkey.pem")],
-                       env=environ | {"PYTHONPATH": str(layout.release)})
-        if check.returncode:
-            return check.returncode
+        _validate_with_application(layout, config, stage / "fullchain.pem",
+                                   stage / "privkey.pem", command=command)
         if destination.is_symlink():
             raise RuntimeError("refusing to update a symlinked certificate directory")
         backup.mkdir(mode=0o700)
@@ -148,10 +146,10 @@ def _renew_locked(layout: Layout, environ: dict[str, str], command,
         command(["chmod", "0640", str(destination / "fullchain.pem"),
                         str(destination / "privkey.pem")], check=True)
         command(["systemctl", "reload-or-restart", "teliphones-rendezvous.service"], check=True)
-        from transport.server import config_generation, load_config
-        active = load_config(config)
-        expected = config_generation(active)
-        accepted = health_probe(active, expected, 8) if health_probe else probe_generation(active, expected, 8)
+        active = _application_result(layout, command, "--generation")
+        expected = active["generation"]
+        accepted = (health_probe(active, expected, 8) if health_probe
+                else probe_generation(active, expected, 8))
         if not accepted:
             raise RuntimeError("service did not confirm renewed TLS configuration generation")
         completed = True
@@ -163,10 +161,11 @@ def _renew_locked(layout: Layout, environ: dict[str, str], command,
             try:
                 restore_identity(backup, destination)
                 os.replace(previous_config, config)
-                command(["systemctl", "reload-or-restart", "teliphones-rendezvous.service"], check=False)
-                restored = load_config(config)
-                recovered = (health_probe(restored, config_generation(restored), 8)
-                             if health_probe else probe_generation(restored, config_generation(restored), 8))
+                command(["systemctl", "reload-or-restart", "teliphones-rendezvous.service"], check=False,
+                    capture_output=True, text=True)
+                restored = _application_result(layout, command, "--generation")
+                recovered = (health_probe(restored, restored["generation"], 8)
+                             if health_probe else probe_generation(restored, restored["generation"], 8))
             except Exception:
                 recovered = False
             if recovered:
@@ -184,10 +183,9 @@ def _renew_locked(layout: Layout, environ: dict[str, str], command,
 
 
 def probe_generation(config, expected: str, timeout: float) -> bool:
-    from transport.server import config_generation
     deadline = time.monotonic() + timeout
     request = urllib.request.Request(
-        f"https://{config.public_hostname}:{config.tcp_port}/healthz", method="GET")
+        f"https://{config['public_hostname']}:{config['tcp_port']}/healthz", method="GET")
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(request, context=ssl.create_default_context(), timeout=1) as response:
@@ -198,6 +196,27 @@ def probe_generation(config, expected: str, timeout: float) -> bool:
             pass
         time.sleep(0.1)
     return False
+
+
+def _application_result(layout: Layout, command, *arguments: str) -> dict:
+    result = command(
+        [str(layout.venv / "bin/python"), "-B", "-m", "transport.admin_validate",
+         str(layout.config), *arguments],
+        check=True, capture_output=True, text=True,
+        env=os.environ | {"PYTHONPATH": str(layout.release)})
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict) or not isinstance(payload.get("generation"), str):
+        raise ValueError("managed application validator returned invalid generation data")
+    return payload
+
+
+def _validate_with_application(layout: Layout, config: Path, certificate: Path,
+                               private_key: Path, *, command) -> None:
+    command(
+        [str(layout.venv / "bin/python"), "-B", "-m", "transport.admin_validate",
+         str(config), str(certificate), str(private_key)],
+        check=True, capture_output=True, text=True,
+        env=os.environ | {"PYTHONPATH": str(layout.release)})
 
 
 def main() -> int:

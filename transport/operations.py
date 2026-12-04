@@ -141,12 +141,13 @@ def load_service_config(path: Path) -> dict:
     info = path.stat()
     if info.st_mode & 0o027:
         raise PermissionError(f"service config must not be group-writable or accessible to others: {path}")
-    # Keep one schema/TLS validator for daemon startup, administration,
-    # installation, restore and renewal; return the JSON mapping only after it
-    # has been converted to the daemon's typed Config successfully.
-    from .server import load_config
-    load_config(path)
+    # Administrative tools can be invoked with system Python even though
+    # application dependencies exist only in the managed venv. Keep their
+    # lightweight config reads independent from aiohttp/cryptography; commands
+    # that activate or mutate config invoke the canonical venv validator.
     value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("service configuration must contain an object")
     return value
 
 

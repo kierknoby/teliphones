@@ -271,9 +271,63 @@ class InstallTests(unittest.TestCase):
             key.write_text("not a key")
             target = root / "tls"
             with self.assertRaises(Exception):
-                import_certificate(cert, key, "r.example.org", target)
+                import_certificate(cert, key, "r.example.org", target,
+                                   application_python=Path(sys.executable),
+                                   application_root=Path(__file__).resolve().parents[2])
             self.assertFalse((target / "fullchain.pem").exists())
             self.assertFalse((target / "privkey.pem").exists())
+
+    def test_system_python_installer_uses_managed_runtime_for_certificate_validation(self):
+        import json
+        import subprocess
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+        from datetime import datetime, timedelta, timezone
+
+        system_python = Path(getattr(sys, "_base_executable", sys.executable))
+        probe = subprocess.run([str(system_python), "-S", "-c",
+                                "import importlib.util; print(int(importlib.util.find_spec('aiohttp') is not None), int(importlib.util.find_spec('cryptography') is not None))"],
+                               capture_output=True, text=True, check=True)
+        if probe.stdout.strip() != "0 0":
+            self.fail("system Python -S unexpectedly exposes application dependencies")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            managed_python = Path(sys.executable)
+            private = ec.generate_private_key(ec.SECP256R1())
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "relay.example.org")])
+            now = datetime.now(timezone.utc)
+            cert_data = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                         .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                         .not_valid_before(now - timedelta(minutes=1))
+                         .not_valid_after(now + timedelta(days=1))
+                         .add_extension(x509.SubjectAlternativeName([x509.DNSName("relay.example.org")]), False)
+                         .sign(private, hashes.SHA256()))
+            cert, key = root / "certificate.pem", root / "private.pem"
+            cert.write_bytes(cert_data.public_bytes(serialization.Encoding.PEM))
+            key.write_bytes(private.private_bytes(serialization.Encoding.PEM,
+                                                  serialization.PrivateFormat.PKCS8,
+                                                  serialization.NoEncryption()))
+            app_root = Path(__file__).resolve().parents[2]
+            payload = {
+                "python": str(managed_python), "app_root": str(app_root),
+                "certificate": str(cert), "private_key": str(key),
+                "hostname": "relay.example.org",
+            }
+            script = (
+                "import json, sys; from pathlib import Path; "
+                "from transport.install import validate_application_certificate; "
+                "data=json.loads(sys.argv[1]); "
+                "validate_application_certificate(Path(data['python']), Path(data['app_root']), "
+                "Path(data['certificate']), Path(data['private_key']), data['hostname'])"
+            )
+            result = subprocess.run([str(system_python), "-S", "-c", script, json.dumps(payload)],
+                                    cwd=app_root,
+                                    env={**os.environ, "PYTHONPATH": str(app_root)},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_letsencrypt_provision_accepts_certbot_archive_symlinks(self):
         from transport.install import provision_letsencrypt_certificate
@@ -296,7 +350,9 @@ class InstallTests(unittest.TestCase):
             targets = provision_letsencrypt_certificate(
                 "relay.example.org", root / "managed-tls",
                 command=lambda args, **kwargs: calls.append((args, kwargs)),
-                config_root=config_root)
+                config_root=config_root, application_python=Path(sys.executable),
+                application_root=Path(__file__).resolve().parents[2],
+                validation_command=lambda *args, **kwargs: SimpleNamespace(returncode=0))
             self.assertTrue(all(path.is_file() and not path.is_symlink() for path in targets))
             self.assertEqual(targets[0].read_bytes(), source_cert.read_bytes())
             self.assertEqual(targets[1].read_bytes(), source_key.read_bytes())
@@ -311,22 +367,31 @@ class InstallTests(unittest.TestCase):
             generated.mkdir()
             source_cert, source_key = certificate(generated)
             config_root = root / "letsencrypt"
+            archive = config_root / "archive" / "relay.example.org"
             lineage = config_root / "live" / "relay.example.org"
+            archive.mkdir(parents=True)
             lineage.mkdir(parents=True)
-            (lineage / "fullchain.pem").write_bytes(source_cert.read_bytes())
-            (lineage / "privkey.pem").write_text("not a private key")
+            (lineage / "fullchain.pem").symlink_to(archive / "fullchain2.pem")
+            (lineage / "privkey.pem").symlink_to(archive / "privkey2.pem")
+            (archive / "fullchain2.pem").write_bytes(source_cert.read_bytes())
+            (archive / "privkey2.pem").write_text("not a private key")
             target = root / "managed-tls"
             with self.assertRaises(Exception):
                 provision_letsencrypt_certificate("relay.example.org", target,
                                                   command=lambda *a, **k: None,
-                                                  config_root=config_root)
+                                                  config_root=config_root,
+                                                  application_python=Path(sys.executable),
+                                                  application_root=Path(__file__).resolve().parents[2],
+                                                  validation_command=lambda *args, **kwargs: (_ for _ in ()).throw(
+                                                      RuntimeError("invalid staged certificate")))
             self.assertFalse((target / "fullchain.pem").exists())
             self.assertFalse((target / "privkey.pem").exists())
             with self.assertRaisesRegex(RuntimeError, "network failure"):
                 provision_letsencrypt_certificate(
                     "relay.example.org", target,
                     command=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("network failure")),
-                    config_root=config_root)
+                    config_root=config_root, application_python=Path(sys.executable),
+                    application_root=Path(__file__).resolve().parents[2])
 
     def test_imported_certificate_refuses_overwrite_without_mutation(self):
         from transport.install import import_certificate
@@ -338,13 +403,17 @@ class InstallTests(unittest.TestCase):
             old_cert, old_key = certificate(old_dir)
             new_cert, new_key = certificate(new_dir)
             target = root / "managed"
-            import_certificate(old_cert, old_key, "relay.example.org", target)
+            app_runtime = {"application_python": Path(sys.executable),
+                           "application_root": Path(__file__).resolve().parents[2]}
+            import_certificate(old_cert, old_key, "relay.example.org", target,
+                               **app_runtime)
             original = ((target / "fullchain.pem").read_bytes(),
                         (target / "privkey.pem").read_bytes())
             mismatch = root / "mismatch.pem"
             mismatch.write_bytes(new_key.read_bytes())
             with self.assertRaises(Exception):
-                import_certificate(new_cert, mismatch, "relay.example.org", target)
+                import_certificate(new_cert, mismatch, "relay.example.org", target,
+                                   **app_runtime)
             self.assertEqual((target / "fullchain.pem").read_bytes(), original[0])
             self.assertEqual((target / "privkey.pem").read_bytes(), original[1])
 
@@ -872,7 +941,6 @@ class AdminTests(unittest.TestCase):
 
     def test_renewal_hook_rotates_then_restores_and_confirms_old_generation(self):
         from transport.post_renew import renew
-        from transport.server import config_generation, load_config
         from transport.tests.test_server import certificate
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -903,9 +971,16 @@ class AdminTests(unittest.TestCase):
             commands = []
             def command(argv, **kwargs):
                 commands.append((argv, kwargs))
-                if "admin_validate" in argv:
-                    return SimpleNamespace(returncode=0)
-                return SimpleNamespace(returncode=0)
+                if any(arg.endswith("admin_validate") for arg in argv) and "--generation" in argv:
+                    return SimpleNamespace(returncode=0,
+                                           stdout='{"generation":"g1","hostname":"relay.example.org","tcp_port":443}')
+                if any(arg.endswith("admin_validate") for arg in argv):
+                    return SimpleNamespace(returncode=0, stdout="")
+                if "systemctl" in argv:
+                    return SimpleNamespace(returncode=0, stdout="")
+                if "chown" in argv or "chmod" in argv:
+                    return SimpleNamespace(returncode=0, stdout="")
+                return SimpleNamespace(returncode=0, stdout="")
             result = renew(layout,
                            environ={"RENEWED_DOMAINS": "relay.example.org",
                                     "RENEWED_LINEAGE": str(source)},
@@ -928,7 +1003,7 @@ class AdminTests(unittest.TestCase):
             self.assertEqual((layout.cert_dir / "fullchain.pem").read_bytes(), old_identity[0])
             self.assertEqual((layout.cert_dir / "privkey.pem").read_bytes(), old_identity[1])
             self.assertEqual(len(generations), 2)
-            self.assertEqual(config_generation(load_config(layout.config)), generations[1])
+            self.assertEqual(generations[1], "g1")
             self.assertFalse((layout.config.parent / ".config-renewal-backup").exists())
             self.assertTrue(any("systemctl" in argv for argv, _ in commands))
 
