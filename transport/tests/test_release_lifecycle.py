@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,64 @@ def create_runtime(release: Path) -> Path:
     return venv / "bin/python"
 
 
+def pip_interpreter_paths(script_text: str) -> list[str]:
+    lines = script_text.splitlines()
+    shebang = lines[0]
+    if shebang.startswith("#!/bin/sh"):
+        # distlib shell wrappers quote the `exec` token differently across
+        # versions; identify the absolute venv interpreter in the body.
+        return re.findall(
+            r"(?<![\w])(/\S*/bin/python(?:3(?:\.\d+)?)?)(?=[\s\"']|$)",
+            "\n".join(lines[1:]),
+        )
+    if shebang.startswith("#!"):
+        return [shebang[2:].split()[0]]
+    return []
+
+
+def assert_runtime_executables(testcase: unittest.TestCase, venv: Path,
+                               release: Path, env: dict[str, str]) -> None:
+    """Prove generated and module launchers execute from this release's venv."""
+    venv = venv.resolve()
+    pip_script = venv / "bin/pip"
+    script_text = pip_script.read_text(encoding="utf-8")
+    testcase.assertNotIn(".installing-", script_text)
+    interpreter_paths = pip_interpreter_paths(script_text)
+    testcase.assertTrue(interpreter_paths, f"no interpreter found in {pip_script}")
+    testcase.assertTrue(
+        any(Path(path).parent == venv / "bin"
+            and re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(path).name)
+            for path in interpreter_paths),
+        f"pip launcher does not use this venv's interpreter: {interpreter_paths}",
+    )
+    testcase.assertTrue(any(str(venv / "bin") in path for path in interpreter_paths))
+
+    module_pip = subprocess.run(
+        [str(venv / "bin/python"), "-B", "-m", "pip", "--version"],
+        check=True, capture_output=True, text=True, env=env,
+    )
+    executable_pip = subprocess.run(
+        [str(pip_script), "--version"],
+        check=True, capture_output=True, text=True, env=env,
+    )
+    for result in (module_pip, executable_pip):
+        testcase.assertIn(str(venv), result.stdout)
+
+    imports = subprocess.run(
+        [str(venv / "bin/python"), "-B", "-c",
+         "import aiohttp, cryptography, packaging, sys; "
+         "print(sys.prefix); "
+         "print(aiohttp.__file__); print(cryptography.__file__); print(packaging.__file__)"],
+        check=True, capture_output=True, text=True, env=env,
+    )
+    locations = imports.stdout.splitlines()
+    testcase.assertEqual(Path(locations[0]), venv)
+    testcase.assertEqual(len(locations), 4)
+    for location in locations[1:]:
+        testcase.assertTrue(Path(location).is_relative_to(venv), location)
+    testcase.assertTrue(str(release).startswith(str(venv.parent)))
+
+
 def write_config(layout: Layout, cert: Path, key: Path) -> None:
     layout.config.parent.mkdir(parents=True, exist_ok=True)
     layout.config.write_text(json.dumps({
@@ -67,6 +126,14 @@ class ReleaseLifecycleTests(unittest.TestCase):
         from transport.tests.test_server import certificate
         cls.certificate = staticmethod(certificate)
 
+    def test_pip_launcher_parser_accepts_supported_python_names(self):
+        for name in ("python", "python3", "python3.11", "python3.12", "python3.13"):
+            with self.subTest(name=name):
+                path = f"/releases/example/venv/bin/{name}"
+                self.assertEqual(pip_interpreter_paths(f"#!{path}\n"), [path])
+                wrapped = f"#!/bin/sh\n'''exec' {path} \"$0\" \"$@\"\n' '''\n"
+                self.assertEqual(pip_interpreter_paths(wrapped), [path])
+
     def test_published_release_runs_generated_scripts_and_system_python_hook(self):
         with tempfile.TemporaryDirectory(prefix="rendezvous-release-lifecycle-") as temp:
             root = Path(temp)
@@ -88,22 +155,11 @@ class ReleaseLifecycleTests(unittest.TestCase):
             atomic_symlink(release, layout.release)
             env = os.environ | {"PYTHONPATH": str(layout.release)}
 
-            # Generated pip shebangs are allowed to reference the final release,
-            # never a removed staging directory. Execute both pip entry points.
+            # Direct shebangs and pip's long-path shell wrappers are both
+            # generated forms; execute both entry points and prove venv locality.
             pip_script = layout.venv / "bin/pip"
-            shebang = pip_script.read_text(encoding="utf-8").splitlines()[0]
-            self.assertEqual(shebang, f"#!{release / 'venv'}/bin/python3")
-            self.assertIn(str(release), shebang)
-            self.assertNotIn(".installing-", shebang)
-            subprocess.run([str(managed_python), "-B", "-m", "pip", "--version"],
-                           check=True, capture_output=True, text=True, env=env)
-            subprocess.run([str(pip_script), "--version"], check=True,
-                           capture_output=True, text=True, env=env)
-            subprocess.run(
-                [str(managed_python), "-B", "-c",
-                 "import aiohttp, cryptography, packaging; print(aiohttp.__version__, cryptography.__version__)"],
-                check=True, capture_output=True, text=True, env=env,
-            )
+            self.assertLess(len(str(managed_python)), 127)
+            assert_runtime_executables(self, layout.venv, release, env)
             subprocess.run([str(managed_python), "-B", "-m", "transport.admin", "version"],
                            check=True, capture_output=True, text=True, env=env)
 
@@ -202,7 +258,10 @@ raise SystemExit(renew(Layout(Path(data["root"])), environ=data["environ"],
         from types import SimpleNamespace
 
         with tempfile.TemporaryDirectory(prefix="rendezvous-upgrade-lifecycle-") as temp:
-            root = Path(temp)
+            # Exercise pip's shell-wrapper form by making the absolute
+            # interpreter path exceed the portable shebang length.
+            root = Path(temp) / ("a" * 80) / ("b" * 80)
+            root.mkdir(parents=True)
             layout = Layout(root)
             layout.releases.mkdir(parents=True)
             if os.geteuid() != 0:
@@ -286,15 +345,15 @@ raise SystemExit(renew(Layout(Path(data["root"])), environ=data["environ"],
             first_manifest = layout.ownership_manifest.read_bytes()
             self.assertNotEqual(first_release, prior)
             self.assertTrue((first_release / "venv/bin/python").is_file())
-            self.assertNotIn(".installing-", (first_release / "venv/bin/pip").read_text())
-            self.assertIn(str(first_release), (first_release / "venv/bin/pip").read_text().splitlines()[0])
-            subprocess.run([str(first_release / "venv/bin/pip"), "--version"], check=True,
-                           capture_output=True, text=True,
-                           env=os.environ | {"PYTHONPATH": str(first_release)})
+            first_env = os.environ | {"PYTHONPATH": str(first_release)}
+            self.assertGreater(len(str(first_release / "venv/bin/python")), 127)
+            pip_lines = (first_release / "venv/bin/pip").read_text(encoding="utf-8").splitlines()
+            self.assertTrue(pip_lines[0].startswith("#!/bin/sh"), pip_lines[0])
+            assert_runtime_executables(self, first_release / "venv", first_release, first_env)
             subprocess.run([str(first_release / "venv/bin/python"), "-B", "-m",
                             "transport.admin_validate", str(layout.config), "--generation"],
                            check=True, capture_output=True, text=True,
-                           env=os.environ | {"PYTHONPATH": str(first_release)})
+                           env=first_env)
             release_shim = root / "teliphones-rendezvous-first"
             release_shim.write_text(
                 "#!/bin/sh\n"
@@ -328,10 +387,8 @@ raise SystemExit(renew(Layout(Path(data["root"])), environ=data["environ"],
             subprocess.run([str(first_release / "venv/bin/python"), "-B", "-m",
                             "transport.admin", "version"], check=True,
                            capture_output=True, text=True,
-                           env=os.environ | {"PYTHONPATH": str(first_release)})
-            subprocess.run([str(first_release / "venv/bin/pip"), "--version"], check=True,
-                           capture_output=True, text=True,
-                           env=os.environ | {"PYTHONPATH": str(first_release)})
+                           env=first_env)
+            assert_runtime_executables(self, first_release / "venv", first_release, first_env)
             self.assertTrue(prior_python.is_file())
 
 
